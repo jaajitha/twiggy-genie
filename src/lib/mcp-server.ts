@@ -191,7 +191,8 @@ export function createTwiggyMcpServer(user: UserProfile): McpServer {
         'Search Twiggy restaurants and compliant dishes in the user city with cuisine, dietary, price, rating, spice, and delivery ETA filters. Automatically filters out dishes violating the user diet or allergens and neutralizes untrusted catalog text.',
       inputSchema: z.object({
         city: z.string().optional().describe('City name (defaults to user profile city; use "all" for all cities)'),
-        query: z.string().optional().describe('Search term matching restaurant name, cuisine, or dish name'),
+        query: z.string().optional().describe('Search term matching dish name, restaurant name, or cuisine'),
+        restaurant: z.string().optional().describe('Optional restaurant name filter (e.g. "Chaat Hub 1")'),
         cuisine: z.string().optional().describe('Cuisine filter (e.g. South Indian, North Indian, Biryani, Chinese, Desserts, Healthy, Street Food, Seafood)'),
         veg_only: z.boolean().optional().describe('Filter strictly for vegetarian dishes'),
         jain_only: z.boolean().optional().describe('Filter strictly for Jain-friendly dishes'),

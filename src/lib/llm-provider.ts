@@ -53,6 +53,88 @@ async function findFittingOllamaModel(baseUrl: string, preferredModel: string): 
   }
 }
 
+const groqCooldownUntil = new Map<string, number>();
+
+const GROQ_FALLBACK_ORDER = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'];
+
+function prepareGroqBody(rawBody: string, targetModel: string): string {
+  const body = JSON.parse(rawBody) as Record<string, unknown>;
+  body.model = targetModel;
+  if (Array.isArray(body.messages)) {
+    body.messages = body.messages.map((m) => {
+      if (m && typeof m === 'object' && 'reasoning_content' in m) {
+        const cleaned = { ...(m as Record<string, unknown>) };
+        delete cleaned.reasoning_content;
+        return cleaned;
+      }
+      return m;
+    });
+  }
+  if (targetModel.includes('qwen')) {
+    body.reasoning_effort = 'none';
+  } else if (targetModel.includes('gpt-oss')) {
+    body.reasoning_effort = body.reasoning_effort ?? 'low';
+  }
+  if (typeof body.max_tokens === 'number' && body.max_tokens < 1200) {
+    body.max_tokens = 1200;
+  }
+  return JSON.stringify(body);
+}
+
+/**
+ * Groq Chat Completions rejects `reasoning_content` echoed back inside multi-turn
+ * assistant tool-call messages, needs explicit token headroom, and benefits from
+ * instant cross-model failover on 429 TPM rate limits or transient 400 parse errors.
+ */
+function createGroqFetch(modelId: string): typeof fetch {
+  return async (input, init) => {
+    if (!init?.body || typeof init.body !== 'string') {
+      return fetch(input, init);
+    }
+
+    const now = Date.now();
+    const candidates = [modelId, ...GROQ_FALLBACK_ORDER.filter((m) => m !== modelId)];
+    const activeStart =
+      (groqCooldownUntil.get(candidates[0]) ?? 0) > now && candidates[1]
+        ? [candidates[1], candidates[0]]
+        : candidates;
+
+    let lastRes: Response | null = null;
+    for (let i = 0; i < activeStart.length; i++) {
+      const candidate = activeStart[i];
+      let nextBody = init.body;
+      try {
+        nextBody = prepareGroqBody(init.body, candidate);
+      } catch {
+        // leave body untouched if non-JSON
+      }
+      const res = await fetch(input, { ...init, body: nextBody });
+      if (res.ok) {
+        return res;
+      }
+      lastRes = res;
+
+      if (res.status === 429) {
+        const retrySec = Number(res.headers.get('retry-after') || '10');
+        groqCooldownUntil.set(candidate, Date.now() + Math.min(20, Math.max(4, retrySec)) * 1000);
+        if (i + 1 < activeStart.length) {
+          continue;
+        }
+      } else if (res.status === 400 && i + 1 < activeStart.length) {
+        // Retry once on alternate model if Groq emits output_parse_failed / tool_use_failed
+        const errBody = await res.clone().text().catch(() => '');
+        if (/output_parse_failed|tool_use_failed/i.test(errBody)) {
+          continue;
+        }
+      } else if (res.status >= 500 && i + 1 < activeStart.length) {
+        continue;
+      }
+      return res;
+    }
+    return lastRes!;
+  };
+}
+
 export async function resolveLanguageModelOptional(
   override?: LlmRuntimeOverride,
   options?: { allowOllama?: boolean }
@@ -90,18 +172,19 @@ export async function resolveLanguageModelOptional(
       };
     }
     if (prov === 'groq') {
+      const id = modelName || 'openai/gpt-oss-120b';
       const groq = createOpenAICompatible({
         name: 'groq',
         baseURL: 'https://api.groq.com/openai/v1',
         apiKey: key,
+        fetch: createGroqFetch(id),
       });
-      const id = modelName || 'llama-3.3-70b-versatile';
       return {
         model: groq(id),
         providerName: 'groq',
         modelId: id,
-        costPer1MInputUsd: 0.59,
-        costPer1MOutputUsd: 0.79,
+        costPer1MInputUsd: 0.15,
+        costPer1MOutputUsd: 0.6,
       };
     }
     if (prov === 'openrouter') {
@@ -162,18 +245,19 @@ export async function resolveLanguageModelOptional(
   }
 
   if (process.env.GROQ_API_KEY) {
+    const id = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
     const groq = createOpenAICompatible({
       name: 'groq',
       baseURL: 'https://api.groq.com/openai/v1',
       apiKey: process.env.GROQ_API_KEY,
+      fetch: createGroqFetch(id),
     });
-    const id = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
     return {
       model: groq(id),
       providerName: 'groq',
       modelId: id,
-      costPer1MInputUsd: 0.59,
-      costPer1MOutputUsd: 0.79,
+      costPer1MInputUsd: 0.15,
+      costPer1MOutputUsd: 0.6,
     };
   }
 

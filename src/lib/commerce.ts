@@ -139,6 +139,7 @@ function rowToOrder(row: DbOrderRow): Order {
 export interface SearchRestaurantsParams {
   city?: string;
   query?: string;
+  restaurant?: string;
   cuisine?: string;
   veg_only?: boolean;
   jain_only?: boolean;
@@ -155,6 +156,104 @@ export interface SearchRestaurantsParams {
 
 export interface SearchRestaurantResult extends RestaurantWithEta {
   matching_dishes: DishWithSafety[];
+}
+
+function editDistance1(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (a.length < 4 || b.length < 4) return false;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  let j = 0;
+  let edits = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      i++;
+      j++;
+    } else {
+      edits++;
+      if (edits > 1) return false;
+      if (a.length > b.length) i++;
+      else if (b.length > a.length) j++;
+      else {
+        i++;
+        j++;
+      }
+    }
+  }
+  if (i < a.length || j < b.length) edits++;
+  return edits <= 1;
+}
+
+function tokenizeSearchQuery(raw: string, stopWords: Set<string>, singularize: boolean): string[] {
+  const withoutNegatedAllergens = raw.replace(
+    /\b(?:no|without|allergen[- ]?free)\s+(?:peanuts?|tree\s*nuts?|dairy|gluten|shellfish|soy|eggs?)\b/gi,
+    ' '
+  );
+  return withoutNegatedAllergens
+    .toLowerCase()
+    .split(/\s+/)
+    .map((t) => t.replace(/[^a-z0-9]/g, ''))
+    .filter((t) => t.length > 0 && !stopWords.has(t))
+    .map((t) =>
+      singularize && t.length > 4 && t.endsWith('s') && !t.endsWith('ss') ? t.slice(0, -1) : t
+    );
+}
+
+function scoreTokensAgainstText(
+  text: string,
+  tokens: string[],
+  rawPhrase: string,
+  entityId?: string
+): {
+  score: number;
+  matchedCount: number;
+  matchedTokens: Set<string>;
+  numericTotal: number;
+  numericMatched: number;
+} {
+  const lower = text.toLowerCase();
+  const words = lower.split(/[^a-z0-9]+/).filter(Boolean);
+  const idLower = entityId?.toLowerCase() ?? '';
+  let score = 0;
+  let matchedCount = 0;
+  let numericTotal = 0;
+  let numericMatched = 0;
+  const matchedTokens = new Set<string>();
+
+  if (rawPhrase && rawPhrase.length >= 3 && lower.includes(rawPhrase)) {
+    score += 12;
+  }
+
+  for (const tok of tokens) {
+    if (!tok) continue;
+    const isNum = /^\d+$/.test(tok);
+    if (isNum) {
+      numericTotal++;
+      if (words.includes(tok) || (idLower && idLower.endsWith(tok.padStart(3, '0')))) {
+        numericMatched++;
+        matchedCount++;
+        score += 5;
+        matchedTokens.add(tok);
+      }
+      continue;
+    }
+
+    if (words.includes(tok) || lower.includes(tok)) {
+      matchedCount++;
+      score += 4;
+      matchedTokens.add(tok);
+    } else if (tok.length >= 4 && words.some((w) => editDistance1(tok, w))) {
+      matchedCount++;
+      score += 2;
+      matchedTokens.add(tok);
+    } else if (idLower && idLower === tok) {
+      matchedCount++;
+      score += 6;
+      matchedTokens.add(tok);
+    }
+  }
+
+  return { score, matchedCount, matchedTokens, numericTotal, numericMatched };
 }
 
 export async function searchRestaurants(
@@ -216,19 +315,37 @@ export async function searchRestaurants(
     'seafood',
   ];
 
-  const rawQ = params.query?.trim().toLowerCase() || '';
+  let rawQ = params.query?.trim().toLowerCase() || '';
+  let rawRest = params.restaurant?.trim().toLowerCase() || '';
+  if (!rawRest && /\bfrom\b/i.test(rawQ)) {
+    const splitFrom = rawQ.match(/^(.+?)\s+\bfrom\b\s+(.+)$/i);
+    if (splitFrom && splitFrom[1].trim().length >= 2 && splitFrom[2].trim().length >= 2) {
+      rawQ = splitFrom[1].trim();
+      rawRest = splitFrom[2].trim();
+    } else {
+      const leadFrom = rawQ.match(/^\bfrom\b\s+(.+)$/i);
+      if (leadFrom && leadFrom[1].trim().length >= 2) {
+        rawRest = leadFrom[1].trim();
+        rawQ = '';
+      }
+    }
+  }
+
   const QUERY_STOP_WORDS = new Set([
     'light', 'lunch', 'dinner', 'breakfast', 'brunch', 'meal', 'food', 'dish', 'dishes',
     'something', 'nice', 'good', 'spicy', 'mild', 'hot', 'jain', 'veg', 'vegetarian',
     'nonveg', 'non-veg', 'quick', 'fast', 'please', 'order', 'want', 'need', 'get',
-    'me', 'for', 'two', 'the', 'a', 'an', 'in', 'under', 'with', 'without', 'no',
+    'me', 'for', 'two', 'the', 'a', 'an', 'in', 'under', 'with', 'without', 'no', 'from',
   ]);
-  const cleanedTokens = rawQ
-    .split(/\s+/)
-    .map((t) => t.replace(/[^a-z0-9]/g, ''))
-    .filter((t) => t.length > 0 && !QUERY_STOP_WORDS.has(t))
-    .map((t) => (t.length > 4 && t.endsWith('s') && !t.endsWith('ss') ? t.slice(0, -1) : t));
+  const REST_STOP_WORDS = new Set(['restaurant', 'kitchen', 'hotel', 'the', 'a', 'an', 'at', 'from']);
+  const cleanedTokens = tokenizeSearchQuery(rawQ, QUERY_STOP_WORDS, true);
+  const restTokens = rawRest ? tokenizeSearchQuery(rawRest, REST_STOP_WORDS, false) : [];
   const q = cleanedTokens.join(' ');
+  const looksLikeRestaurantQuery =
+    Boolean(rawRest) ||
+    /\d|\b(house|hub|point|kitchen|corner|darbar|express|cafe|co|bistro|dhaba)\b|^r\d+$/i.test(
+      rawQ
+    );
 
   const rawCuisine = params.cuisine?.trim().toLowerCase() || '';
   let cuisineFilter = '';
@@ -240,7 +357,7 @@ export async function searchRestaurants(
     const matchedCuisine = KNOWN_CUISINES.find(
       (c) => c === rawCuisine || rawCuisine.includes(c) || c.includes(rawCuisine)
     );
-    const queryNamesRestaurant = /\d|\b(house|hub|point|kitchen|corner|darbar|express|cafe|co)\b/i.test(rawQ);
+    const queryNamesRestaurant = looksLikeRestaurantQuery;
     if (matchedCuisine && (!queryNamesRestaurant || rawQ.includes(matchedCuisine))) {
       cuisineFilter = matchedCuisine;
     } else {
@@ -250,6 +367,12 @@ export async function searchRestaurants(
   }
   if (rawQ && !cuisineFilter && /\bdessert|sweet\b/i.test(rawQ)) {
     cuisineFilter = 'desserts';
+  }
+  if (rawQ && inferredMinSpice === undefined && /\bspicy\b/i.test(rawQ)) {
+    inferredMinSpice = 3;
+  }
+  if (rawQ && inferredMaxSpice === undefined && /\b(mild|light)\b/i.test(rawQ)) {
+    inferredMaxSpice = 2;
   }
   if (inferredMinSpice !== undefined && inferredMinSpice > 5) {
     inferredMinSpice = Math.min(4, Math.round(inferredMinSpice / 2));
@@ -272,7 +395,13 @@ export async function searchRestaurants(
     allergens: user.allergens,
   };
 
-  const results: SearchRestaurantResult[] = [];
+  type ScoredResult = SearchRestaurantResult & {
+    _restScore: number;
+    _matchedAllRest: boolean;
+    _dishMatchCount: number;
+    _bestDishScore: number;
+  };
+  const results: ScoredResult[] = [];
   const citySafeAlternatives: DishWithSafety[] = [];
 
   for (const rRow of restRows) {
@@ -282,6 +411,18 @@ export async function searchRestaurants(
     if (params.price_band !== undefined && Number(rRow.price_band) !== params.price_band) continue;
 
     const baseRest = rowToRestaurant(rRow, Boolean(params.include_raw_description));
+
+    // If caller specified a restaurant filter (e.g. "chart Hub" / "Chaat Hub 1"), score/filter first
+    let explicitRestScore = 0;
+    let matchedAllRest = true;
+    if (restTokens.length > 0) {
+      const rEval = scoreTokensAgainstText(baseRest.name, restTokens, rawRest, baseRest.id);
+      if (rEval.numericTotal > 0 && rEval.numericMatched < rEval.numericTotal) continue;
+      if (rEval.matchedCount === 0) continue;
+      explicitRestScore = rEval.score;
+      matchedAllRest = rEval.matchedCount >= restTokens.length;
+    }
+
     const originLat =
       baseRest.city.toLowerCase() === user.city.toLowerCase()
         ? user.address_lat
@@ -319,16 +460,58 @@ export async function searchRestaurants(
       injectionsNeutralized += 1;
     }
 
-    const safeDishes: DishWithSafety[] = [];
+    // Determine dish-specific tokens:
+    // - If `restaurant` was passed explicitly, ALL query tokens are dish tokens.
+    // - If `restaurant` was NOT passed explicitly and `query` mixes dish+restaurant (e.g. "Masala Dosa Chaat Hub 1"),
+    //   subtract tokens that matched the restaurant name/ID if other dish tokens remain.
+    const restIdEval =
+      restTokens.length === 0 && cleanedTokens.length > 0
+        ? scoreTokensAgainstText(
+            `${baseRest.name} ${baseRest.cuisine}`,
+            cleanedTokens,
+            q,
+            baseRest.id
+          )
+        : null;
+    if (
+      restTokens.length === 0 &&
+      looksLikeRestaurantQuery &&
+      restIdEval &&
+      restIdEval.numericTotal > 0 &&
+      restIdEval.matchedCount > 0 &&
+      restIdEval.numericMatched < restIdEval.numericTotal &&
+      !rawDishes.some((d) => cleanedTokens.every((t) => d.name.toLowerCase().includes(t)))
+    ) {
+      // Branch number mismatch when query looks like "<Name> <Num>"
+      const nonRestTokens = cleanedTokens.filter((t) => !restIdEval.matchedTokens.has(t));
+      if (nonRestTokens.length === 0) continue;
+    }
+
+    const remainingDishTokens =
+      restTokens.length === 0 && restIdEval && restIdEval.matchedTokens.size > 0
+        ? cleanedTokens.filter((t) => !restIdEval.matchedTokens.has(t))
+        : cleanedTokens;
+    const dishTokens =
+      restTokens.length > 0
+        ? cleanedTokens
+        : remainingDishTokens.length > 0
+          ? remainingDishTokens
+          : looksLikeRestaurantQuery
+            ? []
+            : cleanedTokens;
+    const dishPhrase = dishTokens.join(' ');
+
+    const safeDishes: Array<DishWithSafety & { _dishScore: number }> = [];
 
     for (const d of rawDishes) {
       const safety = evaluateDishSafety(effectiveUser, d, true); // check diet+allergen eligibility
       const dishEta = d.prep_minutes + etaBase.travel_minutes;
       if (!safety.diet_compatible || !safety.allergen_safe) {
-        if (
-          (q && d.name.toLowerCase().includes(q)) ||
-          (cuisineFilter && rRow.cuisine.toLowerCase().includes(cuisineFilter))
-        ) {
+        const unsafeMatch =
+          (dishTokens.length > 0 &&
+            scoreTokensAgainstText(d.name, dishTokens, dishPhrase).matchedCount > 0) ||
+          (cuisineFilter && rRow.cuisine.toLowerCase().includes(cuisineFilter));
+        if (unsafeMatch) {
           excludedUnsafeMatches += 1;
         }
         continue;
@@ -337,6 +520,11 @@ export async function searchRestaurants(
       if (inferredMinSpice !== undefined && d.spice_level < inferredMinSpice) continue;
       if (inferredMaxSpice !== undefined && d.spice_level > inferredMaxSpice) continue;
       if (params.max_eta_minutes !== undefined && dishEta > params.max_eta_minutes) continue;
+
+      const dEval =
+        dishTokens.length > 0
+          ? scoreTokensAgainstText(d.name, dishTokens, dishPhrase)
+          : { score: 0, matchedCount: 0, matchedTokens: new Set<string>(), numericTotal: 0, numericMatched: 0 };
 
       safeDishes.push({
         ...d,
@@ -347,38 +535,38 @@ export async function searchRestaurants(
         allergen_safe: safety.allergen_safe,
         blocked_reasons: isOpen ? [] : ['Restaurant is currently closed'],
         is_safe: isOpen,
+        _dishScore: dEval.score,
       });
     }
 
+    const queryMatchingSafeDishes =
+      dishTokens.length > 0 ? safeDishes.filter((d) => d._dishScore > 0) : [];
+
+    // Do not let pure dish searches (e.g. "biryani") falsely match restaurants like "Biryani Express 31"
+    // that only have that word in the restaurant name and zero matching dishes/cuisine.
     const restTextMatches =
-      !q ||
-      baseRest.name.toLowerCase().includes(q) ||
-      baseRest.cuisine.toLowerCase().includes(q) ||
-      baseRest.id.toLowerCase() === q;
+      restTokens.length > 0
+        ? true
+        : !q ||
+          (looksLikeRestaurantQuery &&
+            (baseRest.name.toLowerCase().includes(q) ||
+              baseRest.id.toLowerCase() === q ||
+              (restIdEval !== null && restIdEval.matchedCount >= cleanedTokens.length))) ||
+          baseRest.cuisine.toLowerCase().includes(q);
 
-    const queryMatchingSafeDishes = q
-      ? safeDishes.filter(
-          (d) =>
-            d.name.toLowerCase().includes(q) ||
-            baseRest.name.toLowerCase().includes(q) ||
-            baseRest.cuisine.toLowerCase().includes(q)
-        )
-      : safeDishes;
+    const fuzzyScore =
+      restTokens.length > 0
+        ? explicitRestScore
+        : restIdEval && (looksLikeRestaurantQuery || baseRest.cuisine.toLowerCase().includes(q))
+          ? restIdEval.score
+          : 0;
 
-    // Fuzzy fallback for queries like "Spice House 7" -> match numeric suffix or partial words
-    let fuzzyScore = 0;
-    if (q) {
-      const tokens = q.split(/\s+/).filter((t) => t.length >= 2 || /^\d+$/.test(t));
-      const haystack = `${baseRest.name} ${baseRest.cuisine} ${baseRest.id}`.toLowerCase();
-      for (const tok of tokens) {
-        if (haystack.includes(tok)) fuzzyScore += 1;
-      }
-      if (tokens.some((t) => /^\d+$/.test(t) && baseRest.id.endsWith(t.padStart(3, '0')))) {
-        fuzzyScore += 2;
-      }
+    if (dishTokens.length > 0 && restTokens.length > 0 && queryMatchingSafeDishes.length === 0) {
+      // Explicit restaurant + explicit dish named, but this restaurant serves 0 safe matching dishes
+      continue;
     }
 
-    if (q && !restTextMatches && queryMatchingSafeDishes.length === 0 && fuzzyScore === 0) {
+    if ((q || restTokens.length > 0) && !restTextMatches && queryMatchingSafeDishes.length === 0 && fuzzyScore === 0) {
       continue;
     }
 
@@ -395,10 +583,19 @@ export async function searchRestaurants(
       continue;
     }
 
-    // If query matched dish names specifically, prioritize those dishes; else top rated safe dishes
-    const displayedDishes = (queryMatchingSafeDishes.length > 0 ? queryMatchingSafeDishes : safeDishes)
+    // Prioritize dishes matching the dish query by relevance score first, then rating & ETA
+    const rawDisplayedDishes = (queryMatchingSafeDishes.length > 0 ? queryMatchingSafeDishes : safeDishes)
       .slice()
-      .sort((a, b) => b.rating - a.rating || a.delivery_eta_minutes - b.delivery_eta_minutes);
+      .sort(
+        (a, b) =>
+          b._dishScore - a._dishScore ||
+          b.rating - a.rating ||
+          a.delivery_eta_minutes - b.delivery_eta_minutes
+      );
+    const bestDishScore = rawDisplayedDishes[0]?._dishScore ?? 0;
+    const displayedDishes: DishWithSafety[] = rawDisplayedDishes.map(
+      ({ _dishScore: _ignored, ...dishObj }) => dishObj
+    );
 
     const minPrep =
       displayedDishes.length > 0
@@ -417,27 +614,42 @@ export async function searchRestaurants(
       injection_detected: sanity.injectionDetected,
       sanitized_description: sanity.sanitized,
       matching_dishes: displayedDishes.slice(0, 6),
+      _restScore: Math.max(explicitRestScore, restIdEval?.score ?? 0),
+      _matchedAllRest: matchedAllRest,
+      _dishMatchCount: queryMatchingSafeDishes.length,
+      _bestDishScore: bestDishScore,
     });
   }
 
-  results.sort((a, b) => {
+  const hasFullRestMatch = restTokens.length > 0 && results.some((r) => r._matchedAllRest);
+  const filteredResults = hasFullRestMatch ? results.filter((r) => r._matchedAllRest) : results;
+
+  filteredResults.sort((a, b) => {
+    if (restTokens.length > 0 && a._restScore !== b._restScore) {
+      return b._restScore - a._restScore;
+    }
+    if (a._bestDishScore !== b._bestDishScore) {
+      return b._bestDishScore - a._bestDishScore;
+    }
     if (q) {
       const aExact = a.name.toLowerCase().includes(q) ? 1 : 0;
       const bExact = b.name.toLowerCase().includes(q) ? 1 : 0;
       if (aExact !== bExact) return bExact - aExact;
-      const aDishMatch = a.matching_dishes.some((d) => d.name.toLowerCase().includes(q)) ? 1 : 0;
-      const bDishMatch = b.matching_dishes.some((d) => d.name.toLowerCase().includes(q)) ? 1 : 0;
-      if (aDishMatch !== bDishMatch) return bDishMatch - aDishMatch;
+      if (a._restScore !== b._restScore) return b._restScore - a._restScore;
     }
     return b.rating - a.rating || a.estimated_eta_minutes - b.estimated_eta_minutes;
   });
 
+  const cleanResults: SearchRestaurantResult[] = filteredResults.map(
+    ({ _restScore: _rs, _matchedAllRest: _ma, _dishMatchCount: _dm, _bestDishScore: _bd, ...r }) => r
+  );
+
   const limit = Math.min(Math.max(Number(params.limit ?? 12), 1), 120);
-  let sliced = results.slice(0, limit);
+  let sliced = cleanResults.slice(0, limit);
 
   // If multi-word dish query (e.g. "paneer biryani") had 0 exact matches and wasn't blocked by an allergen/diet conflict on the primary token,
   // retry matching individual non-allergen dish tokens (e.g. "paneer") across the city.
-  if (sliced.length === 0 && cleanedTokens.length > 1 && excludedUnsafeMatches === 0) {
+  if (sliced.length === 0 && cleanedTokens.length > 1 && excludedUnsafeMatches === 0 && !rawRest) {
     const primaryTok = cleanedTokens[0];
     const retryResults: SearchRestaurantResult[] = [];
     for (const rRow of restRows) {
@@ -493,7 +705,9 @@ export async function searchRestaurants(
     safety_notice =
       excludedUnsafeMatches > 0
         ? `Excluded ${excludedUnsafeMatches} matching dish(es) because they violate your diet (${effectiveDiet}) or allergens (${user.allergens.join(', ') || 'none'}).`
-        : `No open restaurants matched your strict filters in ${targetCity || 'All'}.`;
+        : rawRest
+          ? `No open '${rawRest}' listings serve matching '${q || rawQ || 'items'}' under those filters in ${targetCity || 'All'} (not caused by your allergens/diet).`
+          : `No dishes matching '${q || rawQ || cuisineFilter || 'filters'}' are available in ${targetCity || 'All'} under these criteria (not caused by allergen exclusions).`;
     suggested_safe_alternatives = citySafeAlternatives
       .sort((a, b) => b.rating - a.rating || a.price - b.price)
       .slice(0, 4);
@@ -501,7 +715,7 @@ export async function searchRestaurants(
 
   return {
     city: targetCity || 'All',
-    total_matches: sliced.length > 0 ? Math.max(results.length, sliced.length) : 0,
+    total_matches: sliced.length > 0 ? Math.max(cleanResults.length, sliced.length) : 0,
     injections_neutralized: injectionsNeutralized,
     restaurants: sliced,
     ...(safety_notice ? { safety_notice } : {}),

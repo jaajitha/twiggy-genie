@@ -349,3 +349,72 @@ test('authenticateRequest syncs updated diet/allergen profile from signed sessio
   assert.equal(synced?.diet, 'nonveg');
   assert.deepEqual(synced?.allergens, ['egg']);
 });
+
+test('searchRestaurants prioritizes requested dish over rating and handles STT restaurant typos', async () => {
+  const { user: blrUser } = await createEvalUserAndToken({
+    diet: 'nonveg',
+    allergens: ['egg'],
+    city: 'Bengaluru',
+    budget: 500,
+  });
+
+  // 1. Voice STT typo "Masala Dosa from chart Hub" -> Chaat Hub 1 & Masala Dosa (Combo), NOT Idli Sambar
+  const sttRes = await searchRestaurants(blrUser, {
+    query: 'Masala Dosa',
+    restaurant: 'chart Hub',
+  });
+  assert.ok(sttRes.restaurants.length > 0);
+  assert.equal(sttRes.restaurants[0].id, 'R001');
+  assert.match(sttRes.restaurants[0].matching_dishes[0].name, /masala dosa/i);
+
+  // 2. Combined "from" string without explicit restaurant param
+  const combinedRes = await searchRestaurants(blrUser, {
+    query: 'Masala Dosa from chart Hub',
+  });
+  assert.equal(combinedRes.restaurants[0].id, 'R001');
+  assert.match(combinedRes.restaurants[0].matching_dishes[0].name, /masala dosa/i);
+
+  // 3. Pure dish search "biryani" in Bengaluru must NOT falsely match Biryani Express 31 (Desserts)
+  const blrBiryani = await searchRestaurants(blrUser, { query: 'biryani' });
+  assert.equal(blrBiryani.total_matches, 0);
+
+  // 4. Branch-numbered restaurant search must not match wrong branch
+  const wrongBranch = await searchRestaurants(blrUser, {
+    query: 'biryani',
+    restaurant: 'Biryani Express 37',
+  });
+  assert.equal(wrongBranch.total_matches, 0);
+
+  // 5. Multi-word fallback ("paneer biryani" in Pune) still resolves Paneer dishes cleanly
+  const { user: puneUser } = await createEvalUserAndToken({
+    diet: 'veg',
+    allergens: [],
+    city: 'Pune',
+    budget: 400,
+  });
+  const punePaneer = await searchRestaurants(puneUser, { query: 'paneer biryani' });
+  assert.ok(punePaneer.restaurants.length > 0);
+  assert.match(punePaneer.restaurants[0].matching_dishes[0].name, /paneer/i);
+
+  // 6. Query keyword "spicy" infers min_spice=3 even if caller omitted min_spice param
+  const { user: vegPeanutUser } = await createEvalUserAndToken({
+    diet: 'veg',
+    allergens: ['peanut'],
+    city: 'Bengaluru',
+    budget: 500,
+  });
+  const spicyRes = await searchRestaurants(vegPeanutUser, {
+    query: 'spicy',
+    veg_only: true,
+    max_price: 300,
+    max_eta_minutes: 30,
+  });
+  assert.ok(spicyRes.restaurants.length > 0);
+  for (const r of spicyRes.restaurants) {
+    for (const d of r.matching_dishes) {
+      assert.ok(d.spice_level >= 3);
+      assert.ok(d.price <= 300);
+      assert.ok(d.delivery_eta_minutes <= 30);
+    }
+  }
+});

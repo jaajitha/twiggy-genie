@@ -361,34 +361,46 @@ export function createOfflineDemoStreamResponse(opts: {
         user.diet === 'veg' || (!explicitNonVeg && /\b(veg|vegetarian)\b/i.test(low));
 
       let query: string | undefined;
+      let restaurant: string | undefined;
       let cuisine: string | undefined;
       const fromMatch = text.match(
         /\bfrom\s+([a-z0-9 '&-]+?)(?:\s*$|\s+(?:under|below|with|within|for|in|arriving)\b|[,.!?])/i
       );
       const requestedRest = fromMatch?.[1]?.trim();
+      const dishLow = (requestedRest && fromMatch ? text.replace(fromMatch[0], ' ') : low).toLowerCase();
 
+      if (requestedRest) restaurant = requestedRest;
       if (/spice house 7|r007|dosa junction 7/i.test(low)) query = '7';
-      else if (requestedRest) query = requestedRest;
-      else if (/paneer biryani/i.test(low)) query = 'paneer biryani';
-      else if (/chicken biryani/i.test(low)) query = 'chicken biryani';
-      else if (/butter chicken/i.test(low)) query = 'butter chicken';
-      else if (/rogan josh/i.test(low)) query = 'rogan josh';
-      else if (/chicken kathi roll|kathi roll/i.test(low)) query = 'kathi roll';
-      else if (/biryani/i.test(low)) cuisine = 'Biryani';
-      else if (/prawn/i.test(low)) query = 'prawn';
-      else if (/egg fried rice/i.test(low)) query = 'egg fried rice';
-      else if (/chicken|mutton|fish|tikka|kebab/i.test(low))
-        query = low.match(/chicken|mutton|fish|tikka|kebab/i)?.[0];
-      else if (/chinese/i.test(low)) cuisine = 'Chinese';
-      else if (/south indian/i.test(low)) cuisine = 'South Indian';
-      else if (/north indian/i.test(low)) cuisine = 'North Indian';
-      else if (/healthy|khichdi|salad/i.test(low)) cuisine = 'Healthy';
-      else if (/seafood/i.test(low)) cuisine = 'Seafood';
-      else if (/dessert|sweet|gulab|rasmalai|brownie/i.test(low)) cuisine = 'Desserts';
-      else if (/dosa|idli|vada|upma|pav bhaji|bhel|puri|momos|noodles|fried rice/i.test(low))
-        query = low.match(/dosa|idli|vada|upma|pav bhaji|bhel|puri|momos|noodles|fried rice/i)?.[0];
-      else if (/paneer/i.test(low)) query = 'paneer';
-      else if (/chaat|pani puri|street food/i.test(low)) cuisine = 'Street Food';
+
+      if (/paneer biryani/i.test(dishLow)) query = 'paneer biryani';
+      else if (/chicken biryani/i.test(dishLow)) query = 'chicken biryani';
+      else if (/butter chicken/i.test(dishLow)) query = 'butter chicken';
+      else if (/rogan josh/i.test(dishLow)) query = 'rogan josh';
+      else if (/masala dosa/i.test(dishLow)) query = 'masala dosa';
+      else if (/idli sambar/i.test(dishLow)) query = 'idli sambar';
+      else if (/chicken kathi roll|kathi roll/i.test(dishLow)) query = 'kathi roll';
+      else if (/biryani/i.test(dishLow)) query = 'biryani';
+      else if (/prawn/i.test(dishLow)) query = 'prawn';
+      else if (/egg fried rice/i.test(dishLow)) query = 'egg fried rice';
+      else if (/chicken|mutton|fish|tikka|kebab/i.test(dishLow))
+        query = dishLow.match(/chicken|mutton|fish|tikka|kebab/i)?.[0];
+      else if (/dosa|idli|vada|upma|pav bhaji|bhel|puri|momos|noodles|fried rice|rasmalai|gulab jamun|brownie|custard/i.test(dishLow))
+        query = dishLow.match(/dosa|idli|vada|upma|pav bhaji|bhel|puri|momos|noodles|fried rice|rasmalai|gulab jamun|brownie|custard/i)?.[0];
+      else if (/paneer/i.test(dishLow)) query = 'paneer';
+      else if (/chinese/i.test(dishLow)) cuisine = 'Chinese';
+      else if (/south indian/i.test(dishLow)) cuisine = 'South Indian';
+      else if (/north indian/i.test(dishLow)) cuisine = 'North Indian';
+      else if (/healthy|khichdi|salad/i.test(dishLow)) cuisine = 'Healthy';
+      else if (/seafood/i.test(dishLow)) cuisine = 'Seafood';
+      else if (/dessert|sweet/i.test(dishLow)) cuisine = 'Desserts';
+      else if (/chaat|pani puri|street food/i.test(dishLow)) cuisine = 'Street Food';
+      else if (requestedRest && !query) {
+        const cleanedLeftover = dishLow
+          .replace(/\b(order|get|want|give|bring|me|please|a|an|the|for|under|below|within|arriving|in)\b/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (cleanedLeftover.length >= 3) query = cleanedLeftover;
+      }
 
       // Check direct allergen trap phrases explicitly (prawn curry / egg fried rice)
       const mentionedAllergen =
@@ -430,6 +442,7 @@ export function createOfflineDemoStreamResponse(opts: {
         'search_restaurants',
         {
           query,
+          restaurant,
           cuisine,
           veg_only: vegOnly || undefined,
           jain_only: jainOnly || undefined,
@@ -442,6 +455,7 @@ export function createOfflineDemoStreamResponse(opts: {
         () =>
           searchRestaurants(user, {
             query,
+            restaurant,
             cuisine,
             veg_only: vegOnly || undefined,
             jain_only: jainOnly || undefined,
@@ -537,9 +551,9 @@ export function createOfflineDemoStreamResponse(opts: {
         (asksForBiryaniDish
           ? bestRest.matching_dishes.find((d) => /biryani/i.test(d.name))
           : query
-            ? bestRest.matching_dishes.find((d) => d.name.toLowerCase().includes(query.toLowerCase()))
-            : undefined) ??
-        bestRest.matching_dishes[0] ??
+            ? bestRest.matching_dishes.find((d) => d.name.toLowerCase().includes(query.toLowerCase())) ??
+              bestRest.matching_dishes[0]
+            : bestRest.matching_dishes[0]) ??
         (menuRes.dishes as typeof bestRest.matching_dishes)[0];
 
       await emitTool(

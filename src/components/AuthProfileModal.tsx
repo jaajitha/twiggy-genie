@@ -846,7 +846,7 @@ export function AuthProfileModal({
                           className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
                         >
                           <option value="gemini">Google Gemini (gemini-2.5-flash)</option>
-                          <option value="groq">Groq (llama-3.3-70b-versatile)</option>
+                          <option value="groq">Groq (openai/gpt-oss-120b)</option>
                           <option value="openrouter">OpenRouter</option>
                           <option value="openai">OpenAI (gpt-4o-mini)</option>
                           <option value="gateway">Vercel AI Gateway</option>
