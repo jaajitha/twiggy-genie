@@ -1,11 +1,17 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
+import type { NextResponse } from 'next/server';
 import { getDb } from './db';
 import { resolveAddressCoords } from './geo';
 import { normalizeAllergens, normalizeDiet } from './guardrails';
 import { Diet, UserProfile } from './types';
 
 export const AUTH_COOKIE_NAME = 'twiggy_token';
+export const SESSION_COOKIE_NAME = 'twiggy_session';
+
+function getSessionSecret(): string {
+  return process.env.SESSION_SECRET || 'twiggy-genie-session-hmac-secret-2026';
+}
 
 interface DbUserRow {
   id: string;
@@ -89,31 +95,146 @@ export async function authenticateToken(rawToken: string | null | undefined): Pr
   return rowToUserProfile(row);
 }
 
+interface SessionSnapshot {
+  user: UserProfile;
+  password_hash: string;
+  exp: number;
+}
+
+function signSessionSnapshot(snap: SessionSnapshot): string {
+  const payload = Buffer.from(JSON.stringify(snap), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', getSessionSecret()).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifySessionSnapshot(raw: string | null | undefined): SessionSnapshot | null {
+  if (!raw || !raw.includes('.')) return null;
+  const [payload, sig] = raw.split('.');
+  if (!payload || !sig) return null;
+  const expected = crypto.createHmac('sha256', getSessionSecret()).update(payload).digest('base64url');
+  try {
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as SessionSnapshot;
+    if (!parsed?.user?.id || typeof parsed.exp !== 'number' || Date.now() > parsed.exp) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function setAuthCookiesOnResponse(
+  res: NextResponse,
+  user: UserProfile,
+  rawToken: string
+): Promise<void> {
+  const db = await getDb();
+  const row = await db.queryOne<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = $1', [
+    user.id,
+  ]);
+  const passwordHash = row?.password_hash || 'session_restored';
+  const maxAge = 60 * 60 * 24 * 30;
+  const snapCookie = signSessionSnapshot({
+    user,
+    password_hash: passwordHash,
+    exp: Date.now() + maxAge * 1000,
+  });
+
+  res.cookies.set(AUTH_COOKIE_NAME, rawToken, {
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+    maxAge,
+  });
+  res.cookies.set(SESSION_COOKIE_NAME, snapCookie, {
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+    maxAge,
+  });
+}
+
+export function clearAuthCookiesOnResponse(res: NextResponse): void {
+  res.cookies.delete(AUTH_COOKIE_NAME);
+  res.cookies.delete(SESSION_COOKIE_NAME);
+}
+
+export function getCookieFromRequest(req: Request, name: string): string | null {
+  const cookieHeader = req.headers.get('cookie');
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(';')) {
+    const [k, ...rest] = part.trim().split('=');
+    if (k === name) {
+      const val = decodeURIComponent(rest.join('='));
+      if (val) return val;
+    }
+  }
+  return null;
+}
+
 export function extractBearerOrCookieToken(req: Request): string | null {
   const authHeader = req.headers.get('authorization');
   if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
     const token = authHeader.slice(7).trim();
     if (token) return token;
   }
-
-  const cookieHeader = req.headers.get('cookie');
-  if (cookieHeader) {
-    for (const part of cookieHeader.split(';')) {
-      const [k, ...rest] = part.trim().split('=');
-      if (k === AUTH_COOKIE_NAME) {
-        const val = decodeURIComponent(rest.join('='));
-        if (val) return val;
-      }
-    }
-  }
-
-  return null;
+  return getCookieFromRequest(req, AUTH_COOKIE_NAME);
 }
 
 export async function authenticateRequest(req: Request): Promise<UserProfile | null> {
-  const token = extractBearerOrCookieToken(req);
-  if (!token) return null;
-  return authenticateToken(token);
+  const authHeader = req.headers.get('authorization');
+  if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
+    const bearer = authHeader.slice(7).trim();
+    return bearer ? authenticateToken(bearer) : null;
+  }
+
+  const cookieToken = getCookieFromRequest(req, AUTH_COOKIE_NAME);
+  if (cookieToken) {
+    const fromDb = await authenticateToken(cookieToken);
+    if (fromDb) return fromDb;
+  }
+
+  // Serverless / ephemeral DB fallback: restore HMAC-signed session into this instance DB
+  const rawSnap = getCookieFromRequest(req, SESSION_COOKIE_NAME);
+  const snap = verifySessionSnapshot(rawSnap);
+  if (snap) {
+    const db = await getDb();
+    const u = snap.user;
+    await db.execute(
+      `INSERT INTO users (id, email, password_hash, name, city, address, address_lat, address_lng, diet, allergens, budget, is_eval, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+       ON CONFLICT (id) DO NOTHING`,
+      [
+        u.id,
+        u.email,
+        snap.password_hash,
+        u.name,
+        u.city,
+        u.address,
+        u.address_lat,
+        u.address_lng,
+        u.diet,
+        JSON.stringify(u.allergens),
+        u.budget,
+        u.is_eval ? 1 : 0,
+        u.created_at,
+      ]
+    );
+    if (cookieToken) {
+      await db.execute(
+        `INSERT INTO auth_tokens (token_hash, user_id, label, created_at, expires_at)
+         VALUES ($1, $2, 'restored', $3, $4)
+         ON CONFLICT (token_hash) DO NOTHING`,
+        [hashToken(cookieToken), u.id, new Date().toISOString(), null]
+      );
+    }
+    const confirmed = await getUserById(u.id);
+    if (confirmed) return confirmed;
+    return u;
+  }
+
+  return null;
 }
 
 export async function signupUser(input: {
@@ -182,14 +303,76 @@ export async function loginUser(input: {
   const email = input.email.trim().toLowerCase();
   const row = await db.queryOne<DbUserRow>('SELECT * FROM users WHERE email = $1', [email]);
   if (!row) {
-    throw new Error('Invalid email or password');
+    throw new Error(`No account found for ${email}. Check spelling or click Create Account.`);
   }
   const ok = await bcrypt.compare(input.password, row.password_hash);
   if (!ok) {
-    throw new Error('Invalid email or password');
+    throw new Error('Incorrect password. Double-check your password or click Forgot password? below.');
   }
   const token = await issueTokenForUser(row.id, 'session');
   return { user: rowToUserProfile(row), token };
+}
+
+export async function requestPasswordReset(emailInput: string): Promise<{
+  email: string;
+  verification_code: string;
+  expires_in_minutes: number;
+}> {
+  const db = await getDb();
+  await db.execute(
+    'CREATE TABLE IF NOT EXISTS password_resets (email TEXT PRIMARY KEY, code TEXT NOT NULL, expires_at TEXT NOT NULL)'
+  );
+  const email = emailInput.trim().toLowerCase();
+  if (!email || !email.includes('@')) {
+    throw new Error('Please enter a valid email address.');
+  }
+  const row = await db.queryOne<DbUserRow>('SELECT id, email FROM users WHERE email = $1', [email]);
+  if (!row) {
+    throw new Error(`No account found for ${email}. Check the email or click Create Account.`);
+  }
+  const code = String(crypto.randomInt(100000, 999999));
+  const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+  await db.execute(
+    `INSERT INTO password_resets (email, code, expires_at)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (email) DO UPDATE SET code = EXCLUDED.code, expires_at = EXCLUDED.expires_at`,
+    [email, code, expiresAt]
+  );
+  return { email, verification_code: code, expires_in_minutes: 15 };
+}
+
+export async function completePasswordReset(input: {
+  email: string;
+  code: string;
+  newPassword: string;
+}): Promise<{ user: UserProfile; token: string }> {
+  const db = await getDb();
+  const email = input.email.trim().toLowerCase();
+  const code = input.code.trim();
+  if (!input.newPassword || input.newPassword.length < 6) {
+    throw new Error('New password must be at least 6 characters.');
+  }
+  const resetRow = await db.queryOne<{ email: string; code: string; expires_at: string }>(
+    'SELECT email, code, expires_at FROM password_resets WHERE email = $1',
+    [email]
+  );
+  if (!resetRow || resetRow.code !== code) {
+    throw new Error('Invalid verification code. Please request a fresh code.');
+  }
+  if (Date.now() > new Date(resetRow.expires_at).getTime()) {
+    throw new Error('Verification code expired. Please request a new code.');
+  }
+  const userRow = await db.queryOne<DbUserRow>('SELECT * FROM users WHERE email = $1', [email]);
+  if (!userRow) {
+    throw new Error('Account not found.');
+  }
+  const passwordHash = await bcrypt.hash(input.newPassword, 8);
+  await db.execute('UPDATE users SET password_hash = $1 WHERE id = $2', [passwordHash, userRow.id]);
+  await db.execute('DELETE FROM password_resets WHERE email = $1', [email]);
+  const token = await issueTokenForUser(userRow.id, 'session');
+  const updated = await getUserById(userRow.id);
+  if (!updated) throw new Error('Failed to load user after password reset.');
+  return { user: updated, token };
 }
 
 export async function loginDemoUser(): Promise<{ user: UserProfile; token: string }> {

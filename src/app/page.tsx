@@ -46,7 +46,10 @@ export default function HomePage() {
 
   const refreshCartAndOrders = useCallback(async () => {
     try {
-      const [cartRes, ordRes] = await Promise.all([fetch('/api/cart'), fetch('/api/orders')]);
+      const [cartRes, ordRes] = await Promise.all([
+        fetch('/api/cart', { cache: 'no-store', credentials: 'include' }),
+        fetch('/api/orders', { cache: 'no-store', credentials: 'include' }),
+      ]);
       if (cartRes.ok) {
         const c = await cartRes.json();
         setCart(c.cart || null);
@@ -64,7 +67,10 @@ export default function HomePage() {
 
   const refreshAuthAndAll = useCallback(async () => {
     try {
-      const meRes = await fetch('/api/auth/me');
+      const meRes = await fetch('/api/auth/me', {
+        cache: 'no-store',
+        credentials: 'include',
+      });
       const me = await meRes.json();
       if (me.user) {
         setUser(me.user);
@@ -107,6 +113,7 @@ export default function HomePage() {
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         user={user}
+        loadingAuth={loadingInit}
         vibe={vibe}
         cartCount={cart?.item_count ?? 0}
         engineLabel={engineLabel}

@@ -1,5 +1,12 @@
 import { NextResponse } from 'next/server';
-import { authenticateRequest, issueTokenForUser, updateUserProfile } from '@/lib/auth';
+import {
+  AUTH_COOKIE_NAME,
+  authenticateRequest,
+  getCookieFromRequest,
+  issueTokenForUser,
+  setAuthCookiesOnResponse,
+  updateUserProfile,
+} from '@/lib/auth';
 import { getUserPreferenceMemory } from '@/lib/commerce';
 import { getContextualVibe } from '@/lib/geo';
 
@@ -12,7 +19,7 @@ export async function GET(req: Request) {
   }
   const memory = await getUserPreferenceMemory(user.id);
   const vibe = getContextualVibe(user.city);
-  return NextResponse.json({ user, memory, vibe });
+  return NextResponse.json({ user, memory, vibe }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
 export async function PATCH(req: Request) {
@@ -32,7 +39,15 @@ export async function PATCH(req: Request) {
     });
     const memory = await getUserPreferenceMemory(updated.id);
     const vibe = getContextualVibe(updated.city);
-    return NextResponse.json({ user: updated, memory, vibe });
+    const res = NextResponse.json(
+      { user: updated, memory, vibe },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
+    const existingCookieToken = getCookieFromRequest(req, AUTH_COOKIE_NAME);
+    if (existingCookieToken) {
+      await setAuthCookiesOnResponse(res, updated, existingCookieToken);
+    }
+    return res;
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Failed to update profile' },

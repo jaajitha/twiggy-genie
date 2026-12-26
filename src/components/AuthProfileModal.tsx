@@ -5,6 +5,8 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   Check,
   Copy,
+  Eye,
+  EyeOff,
   KeyRound,
   LogOut,
   MapPin,
@@ -59,7 +61,11 @@ export function AuthProfileModal({
   onAuthSuccess: () => void;
 }) {
   const [tab, setTab] = useState<'profile' | 'auth' | 'engine'>(initialMode);
-  const [authSubMode, setAuthSubMode] = useState<'login' | 'signup'>('login');
+  const [authSubMode, setAuthSubMode] = useState<'login' | 'signup' | 'forgot'>('login');
+  const [showPassword, setShowPassword] = useState(false);
+  const [resetCodeSent, setResetCodeSent] = useState('');
+  const [resetCodeInput, setResetCodeInput] = useState('');
+  const [newPasswordInput, setNewPasswordInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [mcpToken, setMcpToken] = useState('');
@@ -87,6 +93,10 @@ export function AuthProfileModal({
     if (open) {
       setTab(user ? initialMode : initialMode === 'engine' ? 'engine' : 'auth');
       setErr('');
+      setResetCodeSent('');
+      setResetCodeInput('');
+      setNewPasswordInput('');
+      setShowPassword(false);
       if (user) {
         setName(user.name);
         setCity(user.city);
@@ -143,6 +153,56 @@ export function AuthProfileModal({
       onClose();
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Auth error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRequestReset(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setErr('');
+    try {
+      const res = await fetch('/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'request', email }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not send reset code');
+      setResetCodeSent(data.verification_code || '');
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Reset error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCompleteReset(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setErr('');
+    try {
+      const res = await fetch('/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'reset',
+          email,
+          code: resetCodeInput,
+          new_password: newPasswordInput,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Password reset failed');
+      setResetCodeSent('');
+      setResetCodeInput('');
+      setNewPasswordInput('');
+      setAuthSubMode('login');
+      onAuthSuccess();
+      onClose();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Password reset failed');
     } finally {
       setBusy(false);
     }
@@ -247,8 +307,21 @@ export function AuthProfileModal({
 
             <div className="p-6 overflow-y-auto space-y-5">
               {err && (
-                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-700">
-                  {err}
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-700 flex flex-wrap items-center justify-between gap-2">
+                  <span>{err}</span>
+                  {tab === 'auth' && authSubMode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setErr('');
+                        setResetCodeSent('');
+                        setAuthSubMode('forgot');
+                      }}
+                      className="font-bold text-[#FF5A1F] hover:underline shrink-0 cursor-pointer"
+                    >
+                      Forgot password? →
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -451,28 +524,133 @@ export function AuthProfileModal({
                     </button>
                   </div>
 
-                  <div className="flex gap-2 border-b border-slate-100 pb-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setErr('');
+                          setAuthSubMode('login');
+                        }}
+                        className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${
+                          authSubMode === 'login' ? 'bg-slate-900 text-white' : 'text-slate-500'
+                        }`}
+                      >
+                        Sign In
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setErr('');
+                          setAuthSubMode('signup');
+                        }}
+                        className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer inline-flex items-center gap-1 ${
+                          authSubMode === 'signup' ? 'bg-slate-900 text-white' : 'text-slate-500'
+                        }`}
+                      >
+                        <UserPlus className="w-3 h-3" />
+                        Create Account
+                      </button>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => setAuthSubMode('login')}
-                      className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${
-                        authSubMode === 'login' ? 'bg-slate-900 text-white' : 'text-slate-500'
+                      onClick={() => {
+                        setErr('');
+                        setResetCodeSent('');
+                        setAuthSubMode('forgot');
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                        authSubMode === 'forgot'
+                          ? 'bg-orange-100 text-[#FF5A1F]'
+                          : 'text-slate-500 hover:text-[#FF5A1F]'
                       }`}
                     >
-                      Sign In
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setAuthSubMode('signup')}
-                      className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer inline-flex items-center gap-1 ${
-                        authSubMode === 'signup' ? 'bg-slate-900 text-white' : 'text-slate-500'
-                      }`}
-                    >
-                      <UserPlus className="w-3 h-3" />
-                      Create Account
+                      Forgot Password?
                     </button>
                   </div>
 
+                  {authSubMode === 'forgot' ? (
+                    !resetCodeSent ? (
+                      <form onSubmit={handleRequestReset} className="space-y-3">
+                        <p className="text-xs text-slate-600">
+                          Enter your registered account email to generate a 6-digit verification code and set a new password.
+                        </p>
+                        <div>
+                          <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                            Account Email
+                          </label>
+                          <input
+                            type="email"
+                            required
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                            placeholder="jaajithareddy18@gmail.com"
+                            className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={busy}
+                          className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#FF5A1F] to-[#FF7828] text-white text-xs font-bold shadow-sm hover:brightness-105 cursor-pointer disabled:opacity-50"
+                        >
+                          {busy ? 'Sending Code...' : 'Send Verification Code'}
+                        </button>
+                      </form>
+                    ) : (
+                      <form onSubmit={handleCompleteReset} className="space-y-3">
+                        <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+                          Verification code ready for <strong>{email}</strong>:{' '}
+                          <span className="font-mono font-extrabold text-sm px-2 py-0.5 rounded bg-white border border-emerald-300 text-emerald-800">
+                            {resetCodeSent}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                              6-Digit Code
+                            </label>
+                            <input
+                              required
+                              value={resetCodeInput}
+                              onChange={(e) => setResetCodeInput(e.target.value)}
+                              placeholder="Enter 6-digit code"
+                              className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                              New Password (Min 6 chars)
+                            </label>
+                            <div className="relative">
+                              <input
+                                type={showPassword ? 'text' : 'password'}
+                                required
+                                minLength={6}
+                                value={newPasswordInput}
+                                onChange={(e) => setNewPasswordInput(e.target.value)}
+                                placeholder="New password"
+                                className="w-full px-3 py-2 pr-9 rounded-xl border border-slate-200 text-sm"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowPassword((s) => !s)}
+                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                              >
+                                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={busy}
+                          className="w-full py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                        >
+                          {busy ? 'Resetting...' : 'Reset Password & Sign In'}
+                        </button>
+                      </form>
+                    )
+                  ) : (
                   <form onSubmit={handleAuthSubmit} className="space-y-3">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
@@ -489,17 +667,42 @@ export function AuthProfileModal({
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-                          Password
-                        </label>
-                        <input
-                          type="password"
-                          required
-                          value={password}
-                          onChange={(e) => setPassword(e.target.value)}
-                          placeholder="Min 6 chars"
-                          className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
-                        />
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="block text-[11px] font-bold uppercase text-slate-500">
+                            Password
+                          </label>
+                          {authSubMode === 'login' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setErr('');
+                                setResetCodeSent('');
+                                setAuthSubMode('forgot');
+                              }}
+                              className="text-[11px] font-semibold text-[#FF5A1F] hover:underline cursor-pointer"
+                            >
+                              Forgot?
+                            </button>
+                          )}
+                        </div>
+                        <div className="relative">
+                          <input
+                            type={showPassword ? 'text' : 'password'}
+                            required
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            placeholder="Min 6 chars"
+                            className="w-full px-3 py-2 pr-9 rounded-xl border border-slate-200 text-sm"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword((s) => !s)}
+                            aria-label={showPassword ? 'Hide password' : 'Show password'}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                          >
+                            {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
                       </div>
                     </div>
 
@@ -599,6 +802,7 @@ export function AuthProfileModal({
                           : 'Create Account & Start Ordering'}
                     </button>
                   </form>
+                  )}
                 </div>
               )}
 

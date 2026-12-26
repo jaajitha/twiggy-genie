@@ -39,6 +39,7 @@ export function Navbar({
   activeTab,
   onSelectTab,
   user,
+  loadingAuth = false,
   vibe,
   cartCount,
   engineLabel,
@@ -48,6 +49,7 @@ export function Navbar({
   activeTab: WorkspaceTab;
   onSelectTab: (tab: WorkspaceTab) => void;
   user: UserProfile | null;
+  loadingAuth?: boolean;
   vibe: CityVibe | null;
   cartCount: number;
   engineLabel: string;
@@ -167,6 +169,8 @@ export function Navbar({
                 </motion.span>
               )}
             </button>
+          ) : loadingAuth ? (
+            <div className="h-9 w-24 rounded-xl animate-shimmer border border-slate-200/70" />
           ) : (
             <button
               onClick={onOpenAuth}

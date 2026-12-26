@@ -4,7 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { getDb, resetDbForTests } from '../src/lib/db';
-import { createEvalUserAndToken, loginUser, signupUser } from '../src/lib/auth';
+import {
+  completePasswordReset,
+  createEvalUserAndToken,
+  loginUser,
+  requestPasswordReset,
+  signupUser,
+} from '../src/lib/auth';
 import {
   addGroupOrderItem,
   addToCart,
@@ -245,4 +251,24 @@ test('group order enforces per-friend allergen & diet guardrails', async () => {
   const checkedOut = await checkoutGroupOrder(host, group.code);
   assert.equal(checkedOut.group.status, 'ORDERED');
   assert.equal(checkedOut.order.total, 686);
+});
+
+test('forgot password reset updates password hash cleanly and issues session token', async () => {
+  const email = `reset_${Date.now()}@test.in`;
+  await signupUser({
+    email,
+    password: 'OldPassword123',
+    name: 'Reset Tester',
+    city: 'Bengaluru',
+  });
+  const resetReq = await requestPasswordReset(email);
+  assert.equal(resetReq.verification_code.length, 6);
+  const completed = await completePasswordReset({
+    email,
+    code: resetReq.verification_code,
+    newPassword: 'NewPassword456',
+  });
+  assert.equal(completed.user.email, email);
+  const relogin = await loginUser({ email, password: 'NewPassword456' });
+  assert.equal(relogin.user.id, completed.user.id);
 });

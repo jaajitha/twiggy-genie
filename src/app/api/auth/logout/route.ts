@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { AUTH_COOKIE_NAME, extractBearerOrCookieToken, revokeToken } from '@/lib/auth';
+import { clearAuthCookiesOnResponse, extractBearerOrCookieToken, revokeToken } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -8,7 +8,7 @@ export async function POST(req: Request) {
   if (token) {
     await revokeToken(token).catch(() => {});
   }
-  const res = NextResponse.json({ ok: true });
-  res.cookies.delete(AUTH_COOKIE_NAME);
+  const res = NextResponse.json({ ok: true }, { headers: { 'Cache-Control': 'no-store' } });
+  clearAuthCookiesOnResponse(res);
   return res;
 }
