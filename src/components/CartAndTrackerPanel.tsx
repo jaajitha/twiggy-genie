@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
@@ -93,6 +93,9 @@ export function CartAndTrackerPanel({
   }, [orders, prevLatestOrderId]);
 
   // G3: Live SSE subscription for active non-terminal orders
+  const activeOrderRef = useRef<Order | null>(activeOrder);
+  activeOrderRef.current = activeOrder;
+
   const trackingOrderId =
     activeOrder && activeOrder.status !== 'DELIVERED' && activeOrder.status !== 'CANCELLED'
       ? activeOrder.id
@@ -103,6 +106,27 @@ export function CartAndTrackerPanel({
       setSseConnected(false);
       return;
     }
+    let fallbackTimer: ReturnType<typeof setInterval> | null = null;
+    const startFallback = () => {
+      if (fallbackTimer) return;
+      fallbackTimer = setInterval(async () => {
+        try {
+          const res = await fetch(`/api/orders/${trackingOrderId}/simulate`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ check_only: true, sync_order: activeOrderRef.current }),
+          });
+          if (res.ok) {
+            const d = await res.json();
+            if (d.order) {
+              setLiveOrder(d.order);
+              onOrderMutated(d.order);
+            }
+          }
+        } catch {}
+      }, 4500);
+    };
+
     const es = new EventSource(`/api/orders/${trackingOrderId}/stream`);
     setSseConnected(true);
     es.addEventListener('order', (ev) => {
@@ -112,16 +136,18 @@ export function CartAndTrackerPanel({
         if (updated.status === 'DELIVERED' || updated.status === 'CANCELLED') {
           es.close();
           setSseConnected(false);
-          onOrderMutated();
+          onOrderMutated(updated);
         }
       } catch {}
     });
     es.onerror = () => {
       setSseConnected(false);
       es.close();
+      startFallback();
     };
     return () => {
       es.close();
+      if (fallbackTimer) clearInterval(fallbackTimer);
       setSseConnected(false);
     };
   }, [trackingOrderId, onOrderMutated]);
@@ -216,13 +242,22 @@ export function CartAndTrackerPanel({
 
   async function handleSimulateStep(orderId: string) {
     setBusyId(`sim-${orderId}`);
+    setErrorMsg('');
     try {
-      const res = await fetch(`/api/orders/${orderId}/simulate`, { method: 'POST' });
+      const targetOrder = orders.find((o) => o.id === orderId) || activeOrder;
+      const res = await fetch(`/api/orders/${orderId}/simulate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sync_order: targetOrder }),
+      });
       const data = await res.json();
-      if (res.ok && data.order) {
+      if (!res.ok) throw new Error(data.message || data.error || 'Simulation failed');
+      if (data.order) {
         setLiveOrder(data.order);
         onOrderMutated(data.order);
       }
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'Simulation error');
     } finally {
       setBusyId(null);
     }
@@ -232,7 +267,12 @@ export function CartAndTrackerPanel({
     setBusyId(`cancel-${orderId}`);
     setErrorMsg('');
     try {
-      const res = await fetch(`/api/orders/${orderId}/cancel`, { method: 'POST' });
+      const targetOrder = orders.find((o) => o.id === orderId) || activeOrder;
+      const res = await fetch(`/api/orders/${orderId}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sync_order: targetOrder }),
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || 'Cancel failed');
       setLiveOrder(data.order);

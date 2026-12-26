@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
-import { cancelOrder, GuardrailError } from '@/lib/commerce';
+import { cancelOrder, ensureEphemeralOrderHydrated, GuardrailError } from '@/lib/commerce';
+import { Order } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,6 +14,8 @@ export async function POST(
   const { id } = await context.params;
 
   try {
+    const body = (await req.json().catch(() => ({}))) as { sync_order?: Order };
+    await ensureEphemeralOrderHydrated(user, body.sync_order);
     const order = await cancelOrder(user, id);
     return NextResponse.json({ ok: true, order });
   } catch (err) {

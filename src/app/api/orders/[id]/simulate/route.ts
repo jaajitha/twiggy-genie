@@ -1,6 +1,12 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
-import { advanceOrderSimulation, GuardrailError } from '@/lib/commerce';
+import {
+  advanceOrderSimulation,
+  ensureEphemeralOrderHydrated,
+  GuardrailError,
+  trackOrder,
+} from '@/lib/commerce';
+import { Order } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,7 +19,14 @@ export async function POST(
   const { id } = await context.params;
 
   try {
-    const order = await advanceOrderSimulation(user, id);
+    const body = (await req.json().catch(() => ({}))) as {
+      check_only?: boolean;
+      sync_order?: Order;
+    };
+    await ensureEphemeralOrderHydrated(user, body.sync_order);
+    const order = body.check_only
+      ? await trackOrder(user, id)
+      : await advanceOrderSimulation(user, id);
     return NextResponse.json({ ok: true, order });
   } catch (err) {
     if (err instanceof GuardrailError) {

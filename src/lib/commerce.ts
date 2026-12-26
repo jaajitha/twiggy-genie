@@ -1276,6 +1276,55 @@ export async function trackOrder(user: UserProfile, orderId?: string): Promise<O
   return syncOrderLifecycle(row);
 }
 
+export async function ensureEphemeralOrderHydrated(
+  user: UserProfile,
+  syncOrder?: Order | null
+): Promise<void> {
+  const isEphemeral = Boolean(
+    process.env.VERCEL &&
+      !process.env.DATABASE_URL_POOLED &&
+      !process.env.DATABASE_URL &&
+      !process.env.POSTGRES_URL
+  );
+  if (!isEphemeral || !syncOrder?.id || syncOrder.user_id !== user.id) return;
+  const db = await getDb();
+  const existing = await db.queryOne<{ id: string }>('SELECT id FROM orders WHERE id = $1', [
+    syncOrder.id,
+  ]);
+  if (existing) return;
+
+  const threshold =
+    SIM_STAGE_THRESHOLDS_MS.find((s) => s.status === syncOrder.status)?.atMs ?? 0;
+  const placedMs = new Date(syncOrder.placed_at).getTime();
+  const elapsed = Math.max(0, Date.now() - (Number.isFinite(placedMs) ? placedMs : Date.now()));
+  const simOffsetMs = Math.max(0, Math.ceil(threshold - elapsed) + 20);
+
+  await db.execute(
+    `INSERT INTO orders (id, user_id, restaurant_id, restaurant_name, status, items_json, subtotal, total, delivery_address, city, estimated_eta_minutes, timeline_json, confirmation_id, placed_at, updated_at, cancelled_at, sim_offset_ms)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+     ON CONFLICT (id) DO NOTHING`,
+    [
+      syncOrder.id,
+      user.id,
+      syncOrder.restaurant_id,
+      syncOrder.restaurant_name,
+      syncOrder.status,
+      JSON.stringify(syncOrder.items || []),
+      syncOrder.subtotal,
+      syncOrder.total,
+      syncOrder.delivery_address,
+      syncOrder.city,
+      syncOrder.estimated_eta_minutes,
+      JSON.stringify(syncOrder.timeline || []),
+      syncOrder.confirmation_id || 'conf_synced',
+      syncOrder.placed_at,
+      syncOrder.updated_at,
+      syncOrder.cancelled_at ?? null,
+      simOffsetMs,
+    ]
+  );
+}
+
 export async function advanceOrderSimulation(user: UserProfile, orderId: string): Promise<Order> {
   const db = await getDb();
   const row = await db.queryOne<DbOrderRow>('SELECT * FROM orders WHERE id = $1 AND user_id = $2', [
