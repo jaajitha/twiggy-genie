@@ -337,8 +337,8 @@ export function createOfflineDemoStreamResponse(opts: {
       // 5. Usual reorder shortcut (G2)
       if (/\busual\b/i.test(low) && memory.usual_dishes[0]) {
         const usual = memory.usual_dishes[0];
-        await emitTool('add_to_cart', { dish_id: usual.dish_id, quantity: 1 }, () =>
-          addToCart(user, { dish_id: usual.dish_id, quantity: 1 })
+        await emitTool('add_to_cart', { dish_id: usual.dish_id, quantity: 1, replace_cart: true }, () =>
+          addToCart(user, { dish_id: usual.dish_id, quantity: 1, replace_cart: true })
         );
         const prev = await emitTool('preview_order', {}, () => previewOrder(user));
         await emitText(
@@ -466,8 +466,44 @@ export function createOfflineDemoStreamResponse(opts: {
         }>;
       }>;
 
-      const bestRest = rests.find((r) => r.matching_dishes && r.matching_dishes.length > 0);
+      const asksForBiryaniDish = /\bbiryani\b/i.test(low);
+      const bestRest = asksForBiryaniDish
+        ? rests.find((r) => r.matching_dishes?.some((d) => /biryani/i.test(d.name)))
+        : rests.find((r) => r.matching_dishes && r.matching_dishes.length > 0);
+
       if (!bestRest) {
+        if (asksForBiryaniDish) {
+          const fallback = await emitTool(
+            'search_restaurants',
+            { max_price: maxPrice ?? user.budget, limit: 4 },
+            () => searchRestaurants(user, { max_price: maxPrice ?? user.budget, limit: 4 })
+          );
+          const fbRests = (fallback.restaurants ?? []) as Array<{
+            name: string;
+            cuisine: string;
+            matching_dishes: Array<{ name: string; price: number }>;
+          }>;
+          const savoryAlts = fbRests
+            .filter((r) => r.cuisine !== 'Desserts')
+            .slice(0, 3)
+            .map(
+              (r) =>
+                r.matching_dishes[0] &&
+                `**${r.matching_dishes[0].name}** (${r.name}, ₹${r.matching_dishes[0].price})`
+            )
+            .filter(Boolean)
+            .join(', ');
+          const restNote =
+            user.city.toLowerCase() === 'bengaluru'
+              ? ' (note: *Biryani Express 31* in Bengaluru only lists Desserts like Rasmalai!)'
+              : '';
+          await emitText(
+            `No kitchens in **${user.city}** serve **Biryani** dishes in the catalog${restNote}. Real Biryani is available in **Mumbai, Hyderabad, and Chennai** — or in ${user.city} I can order savory favorites like ${savoryAlts || 'North/South Indian dishes'}. Which would you like?`
+          );
+          writer.write({ type: 'finish-step' });
+          writer.write({ type: 'finish', finishReason: 'stop' });
+          return;
+        }
         const fallback = await emitTool(
           'search_restaurants',
           { max_price: maxPrice ?? user.budget, limit: 4 },
@@ -497,7 +533,14 @@ export function createOfflineDemoStreamResponse(opts: {
         { restaurant_id: bestRest.id, safe_only: true },
         () => getMenu(user, bestRest.id, { safe_only: true })
       );
-      const chosenDish = bestRest.matching_dishes[0] ?? (menuRes.dishes as typeof bestRest.matching_dishes)[0];
+      const chosenDish =
+        (asksForBiryaniDish
+          ? bestRest.matching_dishes.find((d) => /biryani/i.test(d.name))
+          : query
+            ? bestRest.matching_dishes.find((d) => d.name.toLowerCase().includes(query.toLowerCase()))
+            : undefined) ??
+        bestRest.matching_dishes[0] ??
+        (menuRes.dishes as typeof bestRest.matching_dishes)[0];
 
       await emitTool(
         'add_to_cart',
