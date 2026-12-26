@@ -17,6 +17,22 @@ export async function POST(req: Request) {
 
   try {
     const body = await req.json();
+    if (Array.isArray(body.sync_items) && body.sync_items.length > 0) {
+      const existing = await viewCart(user);
+      if (existing.item_count === 0) {
+        for (let i = 0; i < body.sync_items.length; i++) {
+          const item = body.sync_items[i] as { dish_id?: string; quantity?: number };
+          if (item?.dish_id && Number(item.quantity) > 0) {
+            await addToCart(user, {
+              dish_id: item.dish_id,
+              quantity: Number(item.quantity),
+              mode: 'set',
+              replace_cart: i === 0,
+            }).catch(() => {});
+          }
+        }
+      }
+    }
     const res = await addToCart(user, {
       dish_id: body.dish_id,
       quantity: body.quantity,

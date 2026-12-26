@@ -1,6 +1,6 @@
 import { createAgentUIStreamResponse, UIMessage } from 'ai';
 import { authenticateRequest } from '@/lib/auth';
-import { analyzeTurnConfirmationContext, createGenieAgent } from '@/lib/agent';
+import { analyzeTurnConfirmationContext, createGenieAgent, extractPendingCartFromMessages } from '@/lib/agent';
 import { getUserPreferenceMemory } from '@/lib/commerce';
 import { createOfflineDemoStreamResponse } from '@/lib/demo-agent';
 import { resolveLanguageModelOptional } from '@/lib/llm-provider';
@@ -57,6 +57,7 @@ export async function POST(req: Request) {
     }
 
     const turnContext = analyzeTurnConfirmationContext(messages);
+    const pendingCartItems = extractPendingCartFromMessages(messages);
 
     const agent = createGenieAgent({
       resolvedModel,
@@ -64,6 +65,7 @@ export async function POST(req: Request) {
       memory,
       turnContext,
       hinglishMode: Boolean(body.hinglishMode),
+      pendingCartItems,
     });
 
     return createAgentUIStreamResponse({

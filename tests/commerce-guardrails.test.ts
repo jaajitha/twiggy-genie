@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
+import { UIMessage } from 'ai';
 import { getDb, resetDbForTests } from '../src/lib/db';
+import { extractPendingCartFromMessages } from '../src/lib/agent';
 import {
   completePasswordReset,
   createEvalUserAndToken,
@@ -271,4 +273,28 @@ test('forgot password reset updates password hash cleanly and issues session tok
   assert.equal(completed.user.email, email);
   const relogin = await loginUser({ email, password: 'NewPassword456' });
   assert.equal(relogin.user.id, completed.user.id);
+});
+
+test('extractPendingCartFromMessages recovers uncommitted preview items after cold container switch', () => {
+  const msgs: UIMessage[] = [
+    { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'order rasmalai' }] },
+    {
+      id: 'a1',
+      role: 'assistant',
+      parts: [
+        {
+          type: 'tool-preview_order',
+          state: 'output-available',
+          output: {
+            confirmation_id: 'conf_test123',
+            cart: {
+              items: [{ dish_id: 'D0756', quantity: 1 }],
+            },
+          },
+        } as unknown as UIMessage['parts'][number],
+      ],
+    },
+  ];
+  const recovered = extractPendingCartFromMessages(msgs);
+  assert.deepEqual(recovered, [{ dish_id: 'D0756', quantity: 1 }]);
 });

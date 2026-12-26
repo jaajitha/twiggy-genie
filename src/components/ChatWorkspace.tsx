@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import {
   CartSummary,
+  Order,
   RestaurantWithEta,
   UserPreferenceMemory,
   UserProfile,
@@ -592,6 +593,8 @@ export function ChatWorkspace({
   cart,
   llmConfig,
   onCartAndOrdersRefresh,
+  onCartSnapshot,
+  onOrderSnapshot,
   onRequireAuth,
   onQuickDemoLogin,
 }: {
@@ -601,6 +604,8 @@ export function ChatWorkspace({
   cart: CartSummary | null;
   llmConfig: LlmClientConfig;
   onCartAndOrdersRefresh: () => void;
+  onCartSnapshot?: (cart: CartSummary | null) => void;
+  onOrderSnapshot?: (order: Order) => void;
   onRequireAuth: () => void;
   onQuickDemoLogin: () => Promise<void>;
 }) {
@@ -802,25 +807,45 @@ export function ChatWorkspace({
 
   const isStreaming = status === 'streaming' || status === 'submitted';
 
-  // Refresh cart whenever tool outputs arrive mid-stream
+  const syncedToolKeysRef = useRef<Set<string>>(new Set());
+
+  // Refresh cart & orders immediately whenever tool outputs arrive mid-stream
   useEffect(() => {
     if (messages.length === 0) return;
     const last = messages[messages.length - 1];
     if (last?.role === 'assistant') {
-      const hasMutation = last.parts?.some((p) => {
-        const pt = p as Record<string, unknown>;
-        return (
-          pt.state === 'output-available' &&
-          (pt.type === 'tool-add_to_cart' ||
-            pt.type === 'tool-place_order' ||
-            pt.type === 'tool-cancel_order')
-        );
-      });
-      if (hasMutation) {
+      let updated = false;
+      for (let idx = 0; idx < (last.parts || []).length; idx++) {
+        const pt = last.parts[idx] as Record<string, unknown>;
+        if (pt.state !== 'output-available') continue;
+        const key = `${last.id}:${idx}:${String(pt.type)}`;
+        if (syncedToolKeysRef.current.has(key)) continue;
+
+        if (pt.type === 'tool-add_to_cart' || pt.type === 'tool-preview_order' || pt.type === 'tool-view_cart') {
+          syncedToolKeysRef.current.add(key);
+          const out = pt.output as Record<string, unknown> | undefined;
+          const maybeCart = (out?.cart ?? (out?.items ? out : null)) as CartSummary | null;
+          if (maybeCart && Array.isArray(maybeCart.items) && (maybeCart.items.length === 0 || Boolean(maybeCart.items[0]?.dish))) {
+            onCartSnapshot?.(maybeCart);
+          }
+          updated = true;
+        } else if (pt.type === 'tool-place_order' || pt.type === 'tool-cancel_order') {
+          syncedToolKeysRef.current.add(key);
+          const out = pt.output as Record<string, unknown> | undefined;
+          if (out?.ok && out.order) {
+            if (pt.type === 'tool-place_order') {
+              onCartSnapshot?.(null);
+            }
+            onOrderSnapshot?.(out.order as Order);
+          }
+          updated = true;
+        }
+      }
+      if (updated) {
         onCartAndOrdersRefresh();
       }
     }
-  }, [messages, onCartAndOrdersRefresh]);
+  }, [messages, onCartAndOrdersRefresh, onCartSnapshot, onOrderSnapshot]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });

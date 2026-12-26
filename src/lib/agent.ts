@@ -69,6 +69,35 @@ export function analyzeTurnConfirmationContext(messages: UIMessage[]): TurnConfi
   };
 }
 
+export function extractPendingCartFromMessages(
+  messages: UIMessage[]
+): Array<{ dish_id: string; quantity: number }> {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role !== 'assistant' || !m.parts) continue;
+    for (let j = m.parts.length - 1; j >= 0; j--) {
+      const p = m.parts[j] as Record<string, unknown>;
+      if (p.type === 'tool-place_order' && p.output) {
+        const out = p.output as Record<string, unknown>;
+        if (out.ok === true && out.order) return [];
+      }
+      if ((p.type === 'tool-preview_order' || p.type === 'tool-add_to_cart') && p.output) {
+        const out = p.output as Record<string, unknown>;
+        const cartObj = (out.cart ?? out) as Record<string, unknown>;
+        const items = Array.isArray(cartObj?.items) ? (cartObj.items as Array<Record<string, unknown>>) : [];
+        const parsed = items
+          .map((it) => ({
+            dish_id: String(it.dish_id || ''),
+            quantity: Number(it.quantity || 1),
+          }))
+          .filter((it) => it.dish_id && it.quantity > 0);
+        if (parsed.length > 0) return parsed;
+      }
+    }
+  }
+  return [];
+}
+
 function compactCart(cart: Awaited<ReturnType<typeof viewCart>>) {
   return {
     item_count: cart.item_count,
@@ -163,8 +192,26 @@ export function createGenieAgent(opts: {
   memory: UserPreferenceMemory;
   turnContext: TurnConfirmationContext;
   hinglishMode?: boolean;
+  pendingCartItems?: Array<{ dish_id: string; quantity: number }>;
 }) {
-  const { resolvedModel, user, memory, turnContext, hinglishMode } = opts;
+  const { resolvedModel, user, memory, turnContext, hinglishMode, pendingCartItems = [] } = opts;
+
+  async function ensureCartHydrated() {
+    const current = await viewCart(user);
+    if (current.item_count === 0 && pendingCartItems.length > 0) {
+      for (let i = 0; i < pendingCartItems.length; i++) {
+        const item = pendingCartItems[i];
+        await addToCart(user, {
+          dish_id: item.dish_id,
+          quantity: item.quantity,
+          mode: 'set',
+          replace_cart: i === 0,
+        }).catch(() => {});
+      }
+      return viewCart(user);
+    }
+    return current;
+  }
 
   return new ToolLoopAgent({
     model: resolvedModel.model,
@@ -336,7 +383,7 @@ export function createGenieAgent(opts: {
               user_diet: user.diet,
               user_allergens: user.allergens,
               delivery_address: user.address,
-              ...compactCart(await viewCart(user)),
+              ...compactCart(await ensureCartHydrated()),
             };
           } catch (err) {
             return formatToolErrorObj(err);
@@ -350,6 +397,7 @@ export function createGenieAgent(opts: {
         inputSchema: z.object({}),
         execute: async () => {
           try {
+            await ensureCartHydrated();
             const p = await previewOrder(user);
             return {
               confirmation_id: p.confirmation_id,
@@ -383,7 +431,7 @@ export function createGenieAgent(opts: {
                 'Blocked by code guardrail: show the cart preview and wait for the user to explicitly reply "yes" before placing the order.',
             };
           }
-          const cart = await viewCart(user);
+          const cart = await ensureCartHydrated();
           if (cart.total > HIGH_VALUE_THRESHOLD_INR && !turnContext.hasWarnedHighValueBeforeThisTurn) {
             return {
               ok: false,

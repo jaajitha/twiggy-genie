@@ -19,6 +19,7 @@ export default function HomePage() {
   const [vibe, setVibe] = useState<CityVibe | null>(null);
   const [cart, setCart] = useState<CartSummary | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [ephemeralDb, setEphemeralDb] = useState(false);
   const [loadingInit, setLoadingInit] = useState(true);
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -44,26 +45,83 @@ export default function HomePage() {
     } catch {}
   };
 
-  const refreshCartAndOrders = useCallback(async () => {
+  const persistSnap = useCallback((uid: string, nextCart: CartSummary | null, nextOrders: Order[]) => {
     try {
-      const [cartRes, ordRes] = await Promise.all([
-        fetch('/api/cart', { cache: 'no-store', credentials: 'include' }),
-        fetch('/api/orders', { cache: 'no-store', credentials: 'include' }),
-      ]);
-      if (cartRes.ok) {
-        const c = await cartRes.json();
-        setCart(c.cart || null);
-      } else {
-        setCart(null);
-      }
-      if (ordRes.ok) {
-        const o = await ordRes.json();
-        setOrders(o.orders || []);
-      } else {
-        setOrders([]);
-      }
+      sessionStorage.setItem(
+        `twiggy_snap_${uid}`,
+        JSON.stringify({ cart: nextCart, orders: nextOrders })
+      );
     } catch {}
   }, []);
+
+  const applyCartSnapshot = useCallback(
+    (nextCart: CartSummary | null) => {
+      const normalized = nextCart && nextCart.item_count > 0 ? nextCart : null;
+      setCart(normalized);
+      if (user) {
+        persistSnap(user.id, normalized, orders);
+      }
+    },
+    [user, orders, persistSnap]
+  );
+
+  const applyOrderSnapshot = useCallback(
+    (nextOrder: Order) => {
+      setOrders((prev) => {
+        const next = [nextOrder, ...prev.filter((o) => o.id !== nextOrder.id)];
+        if (user) {
+          persistSnap(user.id, cart, next);
+        }
+        return next;
+      });
+    },
+    [user, cart, persistSnap]
+  );
+
+  const refreshCartAndOrders = useCallback(
+    async (explicitUid?: string, isEphemeral?: boolean) => {
+      const eph = isEphemeral ?? ephemeralDb;
+      const uid = explicitUid ?? user?.id;
+      try {
+        const [cartRes, ordRes] = await Promise.all([
+          fetch('/api/cart', { cache: 'no-store', credentials: 'include' }),
+          fetch('/api/orders', { cache: 'no-store', credentials: 'include' }),
+        ]);
+        let serverCart: CartSummary | null = null;
+        let serverOrders: Order[] = [];
+        if (cartRes.ok) {
+          const c = await cartRes.json();
+          serverCart = c.cart && c.cart.item_count > 0 ? c.cart : null;
+        }
+        if (ordRes.ok) {
+          const o = await ordRes.json();
+          serverOrders = o.orders || [];
+        }
+
+        if (!eph) {
+          setCart(serverCart);
+          setOrders(serverOrders);
+        } else {
+          let stored: { cart?: CartSummary | null; orders?: Order[] } = {};
+          if (uid) {
+            try {
+              const raw = sessionStorage.getItem(`twiggy_snap_${uid}`);
+              if (raw) stored = JSON.parse(raw);
+            } catch {}
+          }
+          setCart((prev) => serverCart ?? prev ?? stored.cart ?? null);
+          setOrders((prev) => {
+            const byId = new Map<string, Order>();
+            for (const o of [...serverOrders, ...prev, ...(stored.orders || [])]) {
+              if (!byId.has(o.id)) byId.set(o.id, o);
+            }
+            return Array.from(byId.values());
+          });
+        }
+      } catch {}
+    },
+    [ephemeralDb, user?.id]
+  );
 
   const refreshAuthAndAll = useCallback(async () => {
     try {
@@ -73,10 +131,12 @@ export default function HomePage() {
       });
       const me = await meRes.json();
       if (me.user) {
+        const isEph = Boolean(me.ephemeral_db);
+        setEphemeralDb(isEph);
         setUser(me.user);
         setMemory(me.memory || null);
         setVibe(me.vibe || null);
-        await refreshCartAndOrders();
+        await refreshCartAndOrders(me.user.id, isEph);
       } else {
         setUser(null);
         setMemory(null);
@@ -180,6 +240,8 @@ export default function HomePage() {
                   cart={cart}
                   llmConfig={llmConfig}
                   onCartAndOrdersRefresh={refreshCartAndOrders}
+                  onCartSnapshot={applyCartSnapshot}
+                  onOrderSnapshot={applyOrderSnapshot}
                   onRequireAuth={() => {
                     setModalMode('auth');
                     setModalOpen(true);
@@ -192,8 +254,14 @@ export default function HomePage() {
                   user={user}
                   cart={cart}
                   orders={orders}
-                  onCartMutated={refreshCartAndOrders}
-                  onOrderMutated={refreshCartAndOrders}
+                  onCartMutated={(nextCart) => {
+                    if (nextCart !== undefined) applyCartSnapshot(nextCart);
+                    else refreshCartAndOrders();
+                  }}
+                  onOrderMutated={(nextOrd) => {
+                    if (nextOrd) applyOrderSnapshot(nextOrd);
+                    else refreshCartAndOrders();
+                  }}
                   onRequireAuth={() => {
                     setModalMode('auth');
                     setModalOpen(true);
@@ -213,7 +281,10 @@ export default function HomePage() {
             >
               <ExploreWorkspace
                 user={user}
-                onCartMutated={refreshCartAndOrders}
+                onCartMutated={(nextCart) => {
+                  if (nextCart !== undefined) applyCartSnapshot(nextCart);
+                  else refreshCartAndOrders();
+                }}
                 onRequireAuth={() => {
                   setModalMode('auth');
                   setModalOpen(true);

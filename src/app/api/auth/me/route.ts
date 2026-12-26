@@ -12,5 +12,14 @@ export async function GET(req: Request) {
   }
   const memory = await getUserPreferenceMemory(user.id);
   const vibe = getContextualVibe(user.city);
-  return NextResponse.json({ user, memory, vibe }, { headers: { 'Cache-Control': 'no-store' } });
+  const ephemeral_db = Boolean(
+    process.env.VERCEL &&
+      !process.env.DATABASE_URL_POOLED &&
+      !process.env.DATABASE_URL &&
+      !process.env.POSTGRES_URL
+  );
+  return NextResponse.json(
+    { user, memory, vibe, ephemeral_db },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
 }

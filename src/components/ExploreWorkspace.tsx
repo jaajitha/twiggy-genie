@@ -36,7 +36,7 @@ export function ExploreWorkspace({
   onRequireAuth,
 }: {
   user: UserProfile | null;
-  onCartMutated: () => void;
+  onCartMutated: (cart?: import('@/lib/types').CartSummary | null) => void;
   onRequireAuth: () => void;
 }) {
   const [city, setCity] = useState(user?.city || 'Bengaluru');
@@ -111,7 +111,7 @@ export function ExploreWorkspace({
       setToast({ type: 'err', text: data.message || 'Filtered out for your dietary or allergy safety.' });
     } else {
       setToast({ type: 'ok', text: `Added ${dish.name} (₹${dish.price}) to cart` });
-      onCartMutated();
+      onCartMutated(data.cart);
     }
     setTimeout(() => setToast(null), 4000);
   }

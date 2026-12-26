@@ -50,8 +50,8 @@ export function CartAndTrackerPanel({
   user: UserProfile | null;
   cart: CartSummary | null;
   orders: Order[];
-  onCartMutated: () => void;
-  onOrderMutated: () => void;
+  onCartMutated: (cart?: CartSummary | null) => void;
+  onOrderMutated: (order?: Order) => void;
   onRequireAuth: () => void;
 }) {
   const [subTab, setSubTab] = useState<'cart' | 'orders'>('cart');
@@ -139,11 +139,16 @@ export function CartAndTrackerPanel({
       const res = await fetch('/api/cart', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dish_id: dishId, quantity: nextQty, mode: 'set' }),
+        body: JSON.stringify({
+          dish_id: dishId,
+          quantity: nextQty,
+          mode: 'set',
+          sync_items: cart?.items.map((i) => ({ dish_id: i.dish_id, quantity: i.quantity })),
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || data.error || 'Update failed');
-      onCartMutated();
+      onCartMutated(data.cart);
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'Cart update error');
     } finally {
@@ -155,7 +160,7 @@ export function CartAndTrackerPanel({
     setBusyId('clear');
     await fetch('/api/cart', { method: 'DELETE' });
     setBusyId(null);
-    onCartMutated();
+    onCartMutated(null);
   }
 
   async function handlePreviewOrder() {
@@ -165,7 +170,10 @@ export function CartAndTrackerPanel({
       const res = await fetch('/api/orders?action=preview', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'preview' }),
+        body: JSON.stringify({
+          action: 'preview',
+          sync_items: cart?.items.map((i) => ({ dish_id: i.dish_id, quantity: i.quantity })),
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || data.error || 'Preview failed');
@@ -188,6 +196,7 @@ export function CartAndTrackerPanel({
         body: JSON.stringify({
           confirmation_id: previewData.confirmation_id,
           confirm_high_value: previewData.requires_high_value_confirmation ? highValueChecked : false,
+          sync_items: cart?.items.map((i) => ({ dish_id: i.dish_id, quantity: i.quantity })),
         }),
       });
       const data = await res.json();
@@ -196,8 +205,8 @@ export function CartAndTrackerPanel({
       setHighValueChecked(false);
       setLiveOrder(data.order);
       setSubTab('orders');
-      onCartMutated();
-      onOrderMutated();
+      onCartMutated(null);
+      onOrderMutated(data.order);
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'Order failed');
     } finally {
@@ -212,7 +221,7 @@ export function CartAndTrackerPanel({
       const data = await res.json();
       if (res.ok && data.order) {
         setLiveOrder(data.order);
-        onOrderMutated();
+        onOrderMutated(data.order);
       }
     } finally {
       setBusyId(null);
@@ -227,7 +236,7 @@ export function CartAndTrackerPanel({
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || 'Cancel failed');
       setLiveOrder(data.order);
-      onOrderMutated();
+      onOrderMutated(data.order);
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'Cancel failed');
     } finally {

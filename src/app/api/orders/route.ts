@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest } from '@/lib/auth';
-import { GuardrailError, listUserOrders, placeOrder, previewOrder } from '@/lib/commerce';
+import { addToCart, GuardrailError, listUserOrders, placeOrder, previewOrder, viewCart } from '@/lib/commerce';
 
 export const dynamic = 'force-dynamic';
 
@@ -22,7 +22,25 @@ export async function POST(req: Request) {
       action?: string;
       confirmation_id?: string;
       confirm_high_value?: boolean;
+      sync_items?: Array<{ dish_id: string; quantity: number }>;
     };
+
+    if (Array.isArray(body.sync_items) && body.sync_items.length > 0) {
+      const existing = await viewCart(user);
+      if (existing.item_count === 0) {
+        for (let i = 0; i < body.sync_items.length; i++) {
+          const item = body.sync_items[i];
+          if (item?.dish_id && Number(item.quantity) > 0) {
+            await addToCart(user, {
+              dish_id: item.dish_id,
+              quantity: Number(item.quantity),
+              mode: 'set',
+              replace_cart: i === 0,
+            }).catch(() => {});
+          }
+        }
+      }
+    }
 
     if (action === 'preview' || body.action === 'preview') {
       const preview = await previewOrder(user);

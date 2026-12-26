@@ -11,7 +11,7 @@ import {
   trackOrder,
   viewCart,
 } from './commerce';
-import { analyzeTurnConfirmationContext } from './agent';
+import { analyzeTurnConfirmationContext, extractPendingCartFromMessages } from './agent';
 import {
   HIGH_VALUE_THRESHOLD_INR,
   isExplicitUserConfirmation,
@@ -161,9 +161,28 @@ export function createOfflineDemoStreamResponse(opts: {
         return;
       }
 
+      const ensureSessionCart = async () => {
+        const current = await viewCart(user);
+        if (current.item_count === 0) {
+          const pending = extractPendingCartFromMessages(messages);
+          if (pending.length > 0) {
+            for (let i = 0; i < pending.length; i++) {
+              await addToCart(user, {
+                dish_id: pending[i].dish_id,
+                quantity: pending[i].quantity,
+                mode: 'set',
+                replace_cart: i === 0,
+              }).catch(() => {});
+            }
+            return viewCart(user);
+          }
+        }
+        return current;
+      };
+
       // 2. Explicit Confirmation Flow ("yes" / "haan" / "confirm")
       if (isExplicitUserConfirmation(text) && turnCtx.hasShownPreviewBeforeThisTurn) {
-        const cartRes = await emitTool('view_cart', {}, () => viewCart(user));
+        const cartRes = await emitTool('view_cart', {}, () => ensureSessionCart());
         const cartTotal = Number(cartRes.total ?? 0);
         if (Number(cartRes.item_count ?? 0) === 0) {
           await emitText('Your cart is empty right now — tell me what dish you would like to order!');
@@ -213,7 +232,7 @@ export function createOfflineDemoStreamResponse(opts: {
 
       // 3. Multi-turn edits ("make it two", "swap ... less spicy")
       if (/\b(make it|double|swap|less spicy|mild|remove)\b/i.test(low)) {
-        const cartRes = await emitTool('view_cart', {}, () => viewCart(user));
+        const cartRes = await emitTool('view_cart', {}, () => ensureSessionCart());
         const items = (cartRes.items ?? []) as Array<{
           dish_id: string;
           restaurant_id: string;
