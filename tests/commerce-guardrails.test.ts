@@ -418,3 +418,25 @@ test('searchRestaurants prioritizes requested dish over rating and handles STT r
     }
   }
 });
+
+test('signed eval bearer token self-hydrates across cold serverless DB containers', async () => {
+  const { user, token } = await createEvalUserAndToken({
+    diet: 'nonveg',
+    allergens: ['egg'],
+    city: 'Bengaluru',
+    budget: 500,
+  });
+
+  // Simulate another serverless lambda where auth_tokens & users do not yet have this eval row
+  const db = await getDb();
+  await db.execute('DELETE FROM auth_tokens WHERE user_id = $1', [user.id]);
+  await db.execute('DELETE FROM users WHERE id = $1', [user.id]);
+
+  const req = new Request('http://127.0.0.1/api/chat', {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const hydrated = await authenticateRequest(req);
+  assert.equal(hydrated?.id, user.id);
+  assert.equal(hydrated?.diet, 'nonveg');
+  assert.deepEqual(hydrated?.allergens, ['egg']);
+});

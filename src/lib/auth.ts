@@ -64,7 +64,16 @@ function rowToUserProfile(row: DbUserRow): UserProfile {
 
 export async function issueTokenForUser(userId: string, label = 'session'): Promise<string> {
   const db = await getDb();
-  const rawToken = generateOpaqueToken(label === 'eval' ? 'twg_eval' : 'twg');
+  const userRow = await db.queryOne<DbUserRow>('SELECT * FROM users WHERE id = $1', [userId]);
+  const prefix = label === 'eval' ? 'twg_eval' : 'twg';
+  const rawToken = userRow
+    ? `${prefix}.${signSessionSnapshot({
+        user: rowToUserProfile(userRow),
+        password_hash: userRow.password_hash || 'session_restored',
+        exp: Date.now() + 1000 * 60 * 60 * 24 * 30,
+        snap_at: Date.now(),
+      })}`
+    : generateOpaqueToken(prefix);
   const tokenHash = hashToken(rawToken);
   const now = new Date().toISOString();
   await db.execute(
@@ -75,15 +84,34 @@ export async function issueTokenForUser(userId: string, label = 'session'): Prom
   return rawToken;
 }
 
+const revokedTokenHashes =
+  (globalThis as unknown as { __twiggyRevokedTokens?: Set<string> }).__twiggyRevokedTokens ??
+  new Set<string>();
+(globalThis as unknown as { __twiggyRevokedTokens?: Set<string> }).__twiggyRevokedTokens =
+  revokedTokenHashes;
+
 export async function revokeToken(rawToken: string): Promise<void> {
   const db = await getDb();
-  await db.execute('DELETE FROM auth_tokens WHERE token_hash = $1', [hashToken(rawToken)]);
+  const h = hashToken(rawToken);
+  revokedTokenHashes.add(h);
+  await db.execute('DELETE FROM auth_tokens WHERE token_hash = $1', [h]);
+}
+
+function verifySignedBearerToken(rawToken: string): SessionSnapshot | null {
+  const firstDot = rawToken.indexOf('.');
+  if (firstDot <= 0) return null;
+  const prefix = rawToken.slice(0, firstDot);
+  if (prefix !== 'twg' && prefix !== 'twg_eval') return null;
+  return verifySessionSnapshot(rawToken.slice(firstDot + 1));
 }
 
 export async function authenticateToken(rawToken: string | null | undefined): Promise<UserProfile | null> {
   if (!rawToken || !rawToken.trim()) return null;
+  const trimmed = rawToken.trim();
   const db = await getDb();
-  const tokenHash = hashToken(rawToken.trim());
+  const tokenHash = hashToken(trimmed);
+  if (revokedTokenHashes.has(tokenHash)) return null;
+
   const row = await db.queryOne<DbUserRow>(
     `SELECT u.*
      FROM auth_tokens t
@@ -91,8 +119,43 @@ export async function authenticateToken(rawToken: string | null | undefined): Pr
      WHERE t.token_hash = $1`,
     [tokenHash]
   );
-  if (!row) return null;
-  return rowToUserProfile(row);
+  if (row) return rowToUserProfile(row);
+
+  // Serverless / ephemeral DB fallback: hydrate signed bearer token across cold instances
+  const snap = verifySignedBearerToken(trimmed);
+  if (snap) {
+    const u = snap.user;
+    await db.execute(
+      `INSERT INTO users (id, email, password_hash, name, city, address, address_lat, address_lng, diet, allergens, budget, is_eval, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+       ON CONFLICT (id) DO NOTHING`,
+      [
+        u.id,
+        u.email,
+        snap.password_hash,
+        u.name,
+        u.city,
+        u.address,
+        u.address_lat,
+        u.address_lng,
+        u.diet,
+        JSON.stringify(u.allergens),
+        u.budget,
+        u.is_eval ? 1 : 0,
+        u.created_at,
+      ]
+    );
+    await db.execute(
+      `INSERT INTO auth_tokens (token_hash, user_id, label, created_at, expires_at)
+       VALUES ($1, $2, 'restored_bearer', $3, $4)
+       ON CONFLICT (token_hash) DO NOTHING`,
+      [tokenHash, u.id, new Date().toISOString(), null]
+    );
+    const hydrated = await getUserById(u.id);
+    return hydrated ?? u;
+  }
+
+  return null;
 }
 
 interface SessionSnapshot {
