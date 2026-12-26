@@ -564,6 +564,27 @@ function ToolCallTraceCard({
   );
 }
 
+function parseHumanChatError(rawMsg: string): { isAuth: boolean; text: string } {
+  let clean = rawMsg.trim();
+  if (clean.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(clean) as { error?: string; message?: string };
+      clean = parsed.message || parsed.error || clean;
+    } catch {}
+  }
+  const isAuth = /sign in|unauthorized|401|session/i.test(clean);
+  if (isAuth) {
+    return {
+      isAuth: true,
+      text: 'Please sign in to chat with Genie and keep your bag protected.',
+    };
+  }
+  return {
+    isAuth: false,
+    text: clean || 'Unable to reach Genie right now. Please try again.',
+  };
+}
+
 export function ChatWorkspace({
   user,
   memory,
@@ -720,7 +741,7 @@ export function ChatWorkspace({
     []
   );
 
-  const { messages, sendMessage, status, error, stop, setMessages } = useChat({
+  const { messages, sendMessage, status, error, stop, setMessages, clearError } = useChat({
     transport,
     onFinish: ({ message }) => {
       onCartAndOrdersRefresh();
@@ -806,6 +827,12 @@ export function ChatWorkspace({
   }, [messages, isStreaming]);
 
   useEffect(() => {
+    if (user && error) {
+      clearError?.();
+    }
+  }, [user, error, clearError]);
+
+  useEffect(() => {
     return () => {
       try {
         recognitionRef.current?.stop?.();
@@ -823,6 +850,7 @@ export function ChatWorkspace({
       onRequireAuth();
       return;
     }
+    clearError?.();
     sendMessage(
       { text: trimmed },
       {
@@ -1255,12 +1283,52 @@ export function ChatWorkspace({
           </AnimatePresence>
         )}
 
-        {error && (
-          <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
-            <strong>Genie Error:</strong> {error.message}. Check your LLM configuration in{' '}
-            <span className="font-semibold">Engine Settings</span> or ensure Ollama / API key is active.
-          </div>
-        )}
+        {error &&
+          (() => {
+            const parsed = parseHumanChatError(error.message);
+            return parsed.isAuth ? (
+              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2">
+                  <ShieldAlert className="w-4 h-4 text-[#FF5A1F] shrink-0" />
+                  <span>
+                    <strong>Sign in needed:</strong> {parsed.text}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onQuickDemoLogin();
+                      clearError?.();
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-[#FF5A1F] text-white font-bold hover:brightness-105 cursor-pointer"
+                  >
+                    Try Instant Demo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onRequireAuth}
+                    className="px-3 py-1.5 rounded-xl bg-white border border-amber-300 text-amber-900 font-semibold hover:bg-amber-100/60 cursor-pointer"
+                  >
+                    Sign In
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-900 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  <strong>Notice:</strong> {parsed.text}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => clearError?.()}
+                  className="px-3 py-1 rounded-xl bg-white border border-rose-200 text-rose-800 font-semibold hover:bg-rose-100/50 cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            );
+          })()}
         <div ref={bottomRef} />
       </div>
 
