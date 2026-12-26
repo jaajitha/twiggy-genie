@@ -1,0 +1,256 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { Sparkles } from 'lucide-react';
+import { AuthProfileModal, LlmClientConfig } from '@/components/AuthProfileModal';
+import { CartAndTrackerPanel } from '@/components/CartAndTrackerPanel';
+import { ChatWorkspace } from '@/components/ChatWorkspace';
+import { EvalWorkspace } from '@/components/EvalWorkspace';
+import { ExploreWorkspace } from '@/components/ExploreWorkspace';
+import { McpLabWorkspace } from '@/components/McpLabWorkspace';
+import { CityVibe, Navbar, WorkspaceTab } from '@/components/Navbar';
+import { CartSummary, Order, UserPreferenceMemory, UserProfile } from '@/lib/types';
+
+export default function HomePage() {
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('chat');
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [memory, setMemory] = useState<UserPreferenceMemory | null>(null);
+  const [vibe, setVibe] = useState<CityVibe | null>(null);
+  const [cart, setCart] = useState<CartSummary | null>(null);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [loadingInit, setLoadingInit] = useState(true);
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalMode, setModalMode] = useState<'profile' | 'auth' | 'engine'>('profile');
+  const [llmConfig, setLlmConfig] = useState<LlmClientConfig>({
+    mode: 'auto',
+    provider: 'gemini',
+    apiKey: '',
+    model: '',
+  });
+
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem('twiggy_llm_cfg');
+      if (saved) setLlmConfig({ mode: 'auto', ...JSON.parse(saved) });
+    } catch {}
+  }, []);
+
+  const saveLlmConfig = (cfg: LlmClientConfig) => {
+    setLlmConfig(cfg);
+    try {
+      sessionStorage.setItem('twiggy_llm_cfg', JSON.stringify(cfg));
+    } catch {}
+  };
+
+  const refreshCartAndOrders = useCallback(async () => {
+    try {
+      const [cartRes, ordRes] = await Promise.all([fetch('/api/cart'), fetch('/api/orders')]);
+      if (cartRes.ok) {
+        const c = await cartRes.json();
+        setCart(c.cart || null);
+      } else {
+        setCart(null);
+      }
+      if (ordRes.ok) {
+        const o = await ordRes.json();
+        setOrders(o.orders || []);
+      } else {
+        setOrders([]);
+      }
+    } catch {}
+  }, []);
+
+  const refreshAuthAndAll = useCallback(async () => {
+    try {
+      const meRes = await fetch('/api/auth/me');
+      const me = await meRes.json();
+      if (me.user) {
+        setUser(me.user);
+        setMemory(me.memory || null);
+        setVibe(me.vibe || null);
+        await refreshCartAndOrders();
+      } else {
+        setUser(null);
+        setMemory(null);
+        setVibe(null);
+        setCart(null);
+        setOrders([]);
+      }
+    } finally {
+      setLoadingInit(false);
+    }
+  }, [refreshCartAndOrders]);
+
+  useEffect(() => {
+    refreshAuthAndAll();
+  }, [refreshAuthAndAll]);
+
+  async function quickDemoLogin() {
+    const res = await fetch('/api/auth/demo', { method: 'POST' });
+    if (res.ok) {
+      await refreshAuthAndAll();
+    }
+  }
+
+  const engineLabel =
+    llmConfig.mode === 'byok' && llmConfig.apiKey
+      ? `✨ ${llmConfig.provider.toUpperCase()}`
+      : llmConfig.mode === 'ollama'
+        ? `🤖 Local AI`
+        : '⚡ Genie Fast';
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      <Navbar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        user={user}
+        vibe={vibe}
+        cartCount={cart?.item_count ?? 0}
+        engineLabel={engineLabel}
+        onOpenAuth={() => {
+          setModalMode(user ? 'profile' : 'auth');
+          setModalOpen(true);
+        }}
+        onOpenSettings={() => {
+          setModalMode('engine');
+          setModalOpen(true);
+        }}
+      />
+
+      {!loadingInit && !user && (
+        <motion.div
+          initial={{ opacity: 0, y: -8 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white px-4 py-2.5 text-xs"
+        >
+          <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                Craving something delicious? Try <strong>Twiggy Genie</strong> with 1-click Demo (Aarav · Veg · Peanut-Free) or create your own profile.
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={quickDemoLogin}
+                className="px-3 py-1 rounded-lg bg-[#FF5A1F] hover:brightness-110 text-white font-bold cursor-pointer transition"
+              >
+                Try Instant Demo
+              </button>
+              <button
+                onClick={() => {
+                  setModalMode('auth');
+                  setModalOpen(true);
+                }}
+                className="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white font-semibold cursor-pointer transition"
+              >
+                Sign Up / Log In
+              </button>
+            </div>
+          </div>
+        </motion.div>
+      )}
+
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-4">
+        <AnimatePresence mode="wait">
+          {activeTab === 'chat' && (
+            <motion.div
+              key="chat"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.2 }}
+              className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
+            >
+              <div className="lg:col-span-8">
+                <ChatWorkspace
+                  user={user}
+                  memory={memory}
+                  vibe={vibe}
+                  cart={cart}
+                  llmConfig={llmConfig}
+                  onCartAndOrdersRefresh={refreshCartAndOrders}
+                  onRequireAuth={() => {
+                    setModalMode('auth');
+                    setModalOpen(true);
+                  }}
+                  onQuickDemoLogin={quickDemoLogin}
+                />
+              </div>
+              <div className="lg:col-span-4">
+                <CartAndTrackerPanel
+                  user={user}
+                  cart={cart}
+                  orders={orders}
+                  onCartMutated={refreshCartAndOrders}
+                  onOrderMutated={refreshCartAndOrders}
+                  onRequireAuth={() => {
+                    setModalMode('auth');
+                    setModalOpen(true);
+                  }}
+                />
+              </div>
+            </motion.div>
+          )}
+
+          {activeTab === 'explore' && (
+            <motion.div
+              key="explore"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.2 }}
+            >
+              <ExploreWorkspace
+                user={user}
+                onCartMutated={refreshCartAndOrders}
+                onRequireAuth={() => {
+                  setModalMode('auth');
+                  setModalOpen(true);
+                }}
+              />
+            </motion.div>
+          )}
+
+          {activeTab === 'mcp' && (
+            <motion.div
+              key="mcp"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.2 }}
+            >
+              <McpLabWorkspace />
+            </motion.div>
+          )}
+
+          {activeTab === 'evals' && (
+            <motion.div
+              key="evals"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.2 }}
+            >
+              <EvalWorkspace />
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </main>
+
+      <AuthProfileModal
+        open={modalOpen}
+        initialMode={modalMode}
+        user={user}
+        memory={memory}
+        llmConfig={llmConfig}
+        onSaveLlmConfig={saveLlmConfig}
+        onClose={() => setModalOpen(false)}
+        onAuthSuccess={refreshAuthAndAll}
+      />
+    </div>
+  );
+}

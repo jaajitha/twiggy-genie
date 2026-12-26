@@ -1,0 +1,42 @@
+{
+  "name": "twiggy-genie",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --turbopack",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "eval": "tsx evals/run-evals.ts"
+  },
+  "dependencies": {
+    "@ai-sdk/gateway": "^3.0.15",
+    "@ai-sdk/google": "^4.0.149",
+    "@ai-sdk/openai": "^4.0.144",
+    "@ai-sdk/openai-compatible": "^3.0.112",
+    "@ai-sdk/react": "^4.0.216",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "ai": "^7.1.20",
+    "bcryptjs": "^3.0.2",
+    "framer-motion": "^12.38.0",
+    "lucide-react": "^1.32.0",
+    "next": "^16.5.3",
+    "pg": "^8.16.0",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.2.1",
+    "@types/bcryptjs": "^2.4.6",
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.11.11",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "postcss": "^8.5.3",
+    "tailwindcss": "^4.2.1",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3"
+  }
+}
