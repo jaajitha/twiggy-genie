@@ -99,6 +99,25 @@ interface SessionSnapshot {
   user: UserProfile;
   password_hash: string;
   exp: number;
+  snap_at?: number;
+}
+
+const globalForAuth = globalThis as unknown as {
+  __twiggyProfileSyncMap?: Map<string, number>;
+};
+const containerProfileSyncMap =
+  globalForAuth.__twiggyProfileSyncMap ?? new Map<string, number>();
+globalForAuth.__twiggyProfileSyncMap = containerProfileSyncMap;
+
+function profilesDiffer(a: UserProfile, b: UserProfile): boolean {
+  return (
+    a.name !== b.name ||
+    a.city !== b.city ||
+    a.address !== b.address ||
+    a.diet !== b.diet ||
+    Number(a.budget) !== Number(b.budget) ||
+    JSON.stringify([...a.allergens].sort()) !== JSON.stringify([...b.allergens].sort())
+  );
 }
 
 function signSessionSnapshot(snap: SessionSnapshot): string {
@@ -135,10 +154,13 @@ export async function setAuthCookiesOnResponse(
   ]);
   const passwordHash = row?.password_hash || 'session_restored';
   const maxAge = 60 * 60 * 24 * 30;
+  const snapAt = Date.now();
+  containerProfileSyncMap.set(user.id, snapAt);
   const snapCookie = signSessionSnapshot({
     user,
     password_hash: passwordHash,
-    exp: Date.now() + maxAge * 1000,
+    exp: snapAt + maxAge * 1000,
+    snap_at: snapAt,
   });
 
   res.cookies.set(AUTH_COOKIE_NAME, rawToken, {
@@ -190,14 +212,35 @@ export async function authenticateRequest(req: Request): Promise<UserProfile | n
   }
 
   const cookieToken = getCookieFromRequest(req, AUTH_COOKIE_NAME);
-  if (cookieToken) {
-    const fromDb = await authenticateToken(cookieToken);
-    if (fromDb) return fromDb;
+  const fromDb = cookieToken ? await authenticateToken(cookieToken) : null;
+  const rawSnap = getCookieFromRequest(req, SESSION_COOKIE_NAME);
+  const snap = verifySessionSnapshot(rawSnap);
+
+  if (fromDb && snap && snap.user.id === fromDb.id) {
+    const snapAt = Number(snap.snap_at ?? 0);
+    const localAt = containerProfileSyncMap.get(fromDb.id) ?? 0;
+    if (snapAt > localAt && profilesDiffer(fromDb, snap.user)) {
+      const synced = await updateUserProfile(fromDb.id, {
+        name: snap.user.name,
+        city: snap.user.city,
+        address: snap.user.address,
+        diet: snap.user.diet,
+        allergens: snap.user.allergens,
+        budget: snap.user.budget,
+      }).catch(() => null);
+      if (synced) {
+        containerProfileSyncMap.set(fromDb.id, snapAt);
+        return synced;
+      }
+    }
+    return fromDb;
+  }
+
+  if (fromDb) {
+    return fromDb;
   }
 
   // Serverless / ephemeral DB fallback: restore HMAC-signed session into this instance DB
-  const rawSnap = getCookieFromRequest(req, SESSION_COOKIE_NAME);
-  const snap = verifySessionSnapshot(rawSnap);
   if (snap) {
     const db = await getDb();
     const u = snap.user;
@@ -229,6 +272,8 @@ export async function authenticateRequest(req: Request): Promise<UserProfile | n
         [hashToken(cookieToken), u.id, new Date().toISOString(), null]
       );
     }
+    const snapAt = Number(snap.snap_at ?? Date.now());
+    containerProfileSyncMap.set(u.id, snapAt);
     const confirmed = await getUserById(u.id);
     if (confirmed) return confirmed;
     return u;
@@ -484,5 +529,6 @@ export async function updateUserProfile(
 
   const updated = await getUserById(userId);
   if (!updated) throw new Error('Failed to load updated profile');
+  containerProfileSyncMap.set(userId, Date.now());
   return updated;
 }

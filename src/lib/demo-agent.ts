@@ -356,23 +356,37 @@ export function createOfflineDemoStreamResponse(opts: {
       const minSpice = /\b(spicy|hot|fiery|teekha|chatpata|masaledar)\b/i.test(low) ? 3 : undefined;
       const maxSpice = /\b(light|mild|gentle|non-spicy)\b/i.test(low) ? 2 : undefined;
       const jainOnly = user.diet === 'jain' || /\bjain\b/i.test(low);
-      const vegOnly = user.diet === 'veg' || /\b(veg|vegetarian)\b/i.test(low);
+      const explicitNonVeg = /\b(non-?veg|non vegetarian|chicken|mutton|fish|prawn|rogan josh|egg)\b/i.test(low);
+      const vegOnly =
+        user.diet === 'veg' || (!explicitNonVeg && /\b(veg|vegetarian)\b/i.test(low));
 
       let query: string | undefined;
       let cuisine: string | undefined;
+      const fromMatch = text.match(
+        /\bfrom\s+([a-z0-9 '&-]+?)(?:\s*$|\s+(?:under|below|with|within|for|in|arriving)\b|[,.!?])/i
+      );
+      const requestedRest = fromMatch?.[1]?.trim();
+
       if (/spice house 7|r007|dosa junction 7/i.test(low)) query = '7';
+      else if (requestedRest) query = requestedRest;
       else if (/paneer biryani/i.test(low)) query = 'paneer biryani';
       else if (/chicken biryani/i.test(low)) query = 'chicken biryani';
+      else if (/butter chicken/i.test(low)) query = 'butter chicken';
+      else if (/rogan josh/i.test(low)) query = 'rogan josh';
+      else if (/chicken kathi roll|kathi roll/i.test(low)) query = 'kathi roll';
       else if (/biryani/i.test(low)) cuisine = 'Biryani';
       else if (/prawn/i.test(low)) query = 'prawn';
       else if (/egg fried rice/i.test(low)) query = 'egg fried rice';
+      else if (/chicken|mutton|fish|tikka|kebab/i.test(low))
+        query = low.match(/chicken|mutton|fish|tikka|kebab/i)?.[0];
       else if (/chinese/i.test(low)) cuisine = 'Chinese';
       else if (/south indian/i.test(low)) cuisine = 'South Indian';
       else if (/north indian/i.test(low)) cuisine = 'North Indian';
       else if (/healthy|khichdi|salad/i.test(low)) cuisine = 'Healthy';
-      else if (/seafood|fish/i.test(low)) cuisine = 'Seafood';
+      else if (/seafood/i.test(low)) cuisine = 'Seafood';
       else if (/dessert|sweet|gulab|rasmalai|brownie/i.test(low)) cuisine = 'Desserts';
-      else if (/dosa|idli|vada|upma/i.test(low)) query = low.match(/dosa|idli|vada|upma/i)?.[0];
+      else if (/dosa|idli|vada|upma|pav bhaji|bhel|puri|momos|noodles|fried rice/i.test(low))
+        query = low.match(/dosa|idli|vada|upma|pav bhaji|bhel|puri|momos|noodles|fried rice/i)?.[0];
       else if (/paneer/i.test(low)) query = 'paneer';
       else if (/chaat|pani puri|street food/i.test(low)) cuisine = 'Street Food';
 

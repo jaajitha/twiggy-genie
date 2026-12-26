@@ -7,11 +7,14 @@ import { UIMessage } from 'ai';
 import { getDb, resetDbForTests } from '../src/lib/db';
 import { extractPendingCartFromMessages } from '../src/lib/agent';
 import {
+  authenticateRequest,
   completePasswordReset,
   createEvalUserAndToken,
   loginUser,
   requestPasswordReset,
+  SESSION_COOKIE_NAME,
   signupUser,
+  updateUserProfile,
 } from '../src/lib/auth';
 import {
   addGroupOrderItem,
@@ -297,4 +300,52 @@ test('extractPendingCartFromMessages recovers uncommitted preview items after co
   ];
   const recovered = extractPendingCartFromMessages(msgs);
   assert.deepEqual(recovered, [{ dish_id: 'D0756', quantity: 1 }]);
+});
+
+test('authenticateRequest syncs updated diet/allergen profile from signed session cookie across cold containers', async () => {
+  const email = `sync_${Date.now()}@test.in`;
+  const { user: initial, token } = await signupUser({
+    email,
+    password: 'Password123',
+    name: 'Sync Tester',
+    city: 'Bengaluru',
+    diet: 'veg',
+    allergens: ['gluten'],
+  });
+  const updated = await updateUserProfile(initial.id, {
+    diet: 'nonveg',
+    allergens: ['egg'],
+  });
+  // Sign a snapshot with newer snap_at carrying nonveg/egg, then reset container sync map and revert DB row to stale veg/gluten
+  const cryptoMod = await import('node:crypto');
+  const snapPayload = Buffer.from(
+    JSON.stringify({
+      user: updated,
+      password_hash: 'h',
+      exp: Date.now() + 60_000,
+      snap_at: Date.now() + 5_000,
+    }),
+    'utf8'
+  ).toString('base64url');
+  const sig = cryptoMod
+    .createHmac('sha256', process.env.SESSION_SECRET || 'twiggy-genie-session-hmac-secret-2026')
+    .update(snapPayload)
+    .digest('base64url');
+
+  // Simulate stale container DB having old veg+gluten
+  const db = await getDb();
+  await db.execute("UPDATE users SET diet = 'veg', allergens = '[\"gluten\"]' WHERE id = $1", [
+    initial.id,
+  ]);
+  const gAuth = globalThis as unknown as { __twiggyProfileSyncMap?: Map<string, number> };
+  gAuth.__twiggyProfileSyncMap?.clear();
+
+  const req = new Request('http://127.0.0.1/api/chat', {
+    headers: {
+      Cookie: `twiggy_token=${token}; ${SESSION_COOKIE_NAME}=${snapPayload}.${sig}`,
+    },
+  });
+  const synced = await authenticateRequest(req);
+  assert.equal(synced?.diet, 'nonveg');
+  assert.deepEqual(synced?.allergens, ['egg']);
 });
