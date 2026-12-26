@@ -315,7 +315,7 @@ export function createOfflineDemoStreamResponse(opts: {
           text.replace(/[.!?]/g, '').trim()
         ) ||
         (text.split(/\s+/).length <= 3 &&
-          !/biryani|dosa|idli|vada|upma|paneer|prawn|egg|chinese|dessert|sweet|gulab|rasmalai|chaat|south indian|north indian|healthy|khichdi|seafood|jain|spicy|usual/i.test(
+          !/biryani|dosa|idli|vada|upma|paneer|prawn|egg|chinese|dessert|sweet|gulab|rasmalai|chaat|south indian|north indian|healthy|khichdi|seafood|jain|spicy|usual|chicken|mutton|fish|rogan|kathi|pav|bhaji|bhel|momos|noodles|fried|tikka|kebab|nonveg|non-veg|thali|poha|chole|dal|pulao|brownie|custard|chikki|from/i.test(
             low
           ));
 
