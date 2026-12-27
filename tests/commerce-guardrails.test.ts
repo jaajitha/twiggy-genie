@@ -447,7 +447,7 @@ test('signed eval bearer token self-hydrates across cold serverless DB container
   assert.deepEqual(hydrated?.allergens, ['egg']);
 });
 
-test('voice assistant helpers format natural speech, split long Chrome replies, and normalize STT quirks', () => {
+test('voice assistant helpers format natural speech, split long Chrome replies, and normalize STT quirks', async () => {
   const spoken = formatTextForSpeech(
     'Prepared **1× Masala Dosa (Combo)** from **Chaat Hub 1** (**₹343**, arrives in ~24 mins). `conf_abc123` ✔️'
   );
@@ -465,8 +465,23 @@ test('voice assistant helpers format natural speech, split long Chrome replies, 
   }
 
   assert.equal(normalizeVoiceOrderTranscript('masala dosa from chart hub under rs 300'), 'masala dosa from Chaat Hub under ₹300');
+  assert.equal(normalizeVoiceOrderTranscript('Order Szechuan rice from Royal Co1'), 'Order Schezwan rice from Royal Co1');
   assert.equal(normalizeVoiceOrderTranscript(' ... '), '');
   assert.equal(normalizeVoiceOrderTranscript('[BLANK_AUDIO]'), '');
   assert.equal(isVoiceStopCommand('stop listening'), true);
   assert.equal(isVoiceStopCommand('order masala dosa'), false);
+
+  // Spelling synonym: "Szechuan rice from Royal Co1" must select Schezwan Fried Rice BEFORE higher-rated Egg Fried Rice
+  const { user: nonvegUser } = await createEvalUserAndToken({
+    diet: 'nonveg',
+    allergens: [],
+    city: 'Bengaluru',
+    budget: 500,
+  });
+  const szechuanRes = await searchRestaurants(nonvegUser, {
+    query: 'Szechuan rice',
+    restaurant: 'Royal Co1',
+  });
+  assert.equal(szechuanRes.restaurants[0].id, 'R019');
+  assert.match(szechuanRes.restaurants[0].matching_dishes[0].name, /schezwan fried rice/i);
 });

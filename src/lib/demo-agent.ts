@@ -382,6 +382,7 @@ export function createOfflineDemoStreamResponse(opts: {
       else if (/biryani/i.test(dishLow)) query = 'biryani';
       else if (/prawn/i.test(dishLow)) query = 'prawn';
       else if (/egg fried rice/i.test(dishLow)) query = 'egg fried rice';
+      else if (/(?:schezwan|szechuan|sechuan|shezwan)/i.test(dishLow)) query = 'schezwan rice';
       else if (/chicken|mutton|fish|tikka|kebab/i.test(dishLow))
         query = dishLow.match(/chicken|mutton|fish|tikka|kebab/i)?.[0];
       else if (/dosa|idli|vada|upma|pav bhaji|bhel|puri|momos|noodles|fried rice|rasmalai|gulab jamun|brownie|custard/i.test(dishLow))

@@ -316,9 +316,11 @@ function HumanStepDetails({
 function ToolCallTraceCard({
   part,
   onQuickConfirm,
+  preferredDishIds,
 }: {
   part: Record<string, unknown>;
   onQuickConfirm: (msg: string) => void;
+  preferredDishIds?: Set<string>;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [showRawJson, setShowRawJson] = useState(false);
@@ -443,7 +445,9 @@ function ToolCallTraceCard({
             const dishes = Array.isArray(r.matching_dishes)
               ? (r.matching_dishes as Array<Record<string, unknown>>)
               : [];
-            const topDish = dishes[0];
+            const topDish =
+              dishes.find((d) => preferredDishIds?.has(String(d.dish_id || d.id || ''))) ??
+              dishes[0];
             return (
               <div
                 key={String(r.id)}
@@ -1741,6 +1745,14 @@ export function ChatWorkspace({
           <AnimatePresence initial={false}>
             {messages.map((m: UIMessage) => {
               const isUser = m.role === 'user';
+              const preferredDishIds = new Set<string>();
+              for (const rawPart of m.parts) {
+                const p = rawPart as Record<string, unknown>;
+                if (p.type === 'tool-add_to_cart' && p.output && typeof p.output === 'object') {
+                  const idVal = (p.output as Record<string, unknown>).added_dish_id;
+                  if (typeof idVal === 'string' && idVal) preferredDishIds.add(idVal);
+                }
+              }
               return (
                 <motion.div
                   key={m.id}
@@ -1778,6 +1790,7 @@ export function ChatWorkspace({
                           <ToolCallTraceCard
                             key={`${m.id}-${idx}`}
                             part={pt}
+                            preferredDishIds={preferredDishIds}
                             onQuickConfirm={(msg) => handleSend(msg)}
                           />
                         );

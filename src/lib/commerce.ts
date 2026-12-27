@@ -184,6 +184,30 @@ function editDistance1(a: string, b: string): boolean {
   return edits <= 1;
 }
 
+const TOKEN_SYNONYMS: Record<string, string[]> = {
+  szechuan: ['schezwan'],
+  schezuan: ['schezwan'],
+  sechuan: ['schezwan'],
+  shezwan: ['schezwan'],
+  sezwan: ['schezwan'],
+  biriyani: ['biryani'],
+  briyani: ['biryani'],
+  panner: ['paneer'],
+  masla: ['masala'],
+  dossa: ['dosa'],
+  idly: ['idli'],
+  vadda: ['vada'],
+  sambhar: ['sambar'],
+  chilli: ['chili'],
+  chili: ['chilli'],
+  parota: ['paratha', 'parotta'],
+  parotta: ['paratha'],
+  kadhai: ['kadai'],
+  karahi: ['kadai'],
+  manchuria: ['manchurian'],
+  rasmalay: ['rasmalai'],
+};
+
 function tokenizeSearchQuery(raw: string, stopWords: Set<string>, singularize: boolean): string[] {
   const withoutNegatedAllergens = raw.replace(
     /\b(?:no|without|allergen[- ]?free)\s+(?:peanuts?|tree\s*nuts?|dairy|gluten|shellfish|soy|eggs?)\b/gi,
@@ -238,7 +262,12 @@ function scoreTokensAgainstText(
       continue;
     }
 
-    if (words.includes(tok) || lower.includes(tok)) {
+    const synonyms = TOKEN_SYNONYMS[tok] ?? [];
+    if (
+      words.includes(tok) ||
+      lower.includes(tok) ||
+      synonyms.some((syn) => words.includes(syn) || lower.includes(syn))
+    ) {
       matchedCount++;
       score += 4;
       matchedTokens.add(tok);
