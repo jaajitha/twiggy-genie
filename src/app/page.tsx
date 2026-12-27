@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Sparkles } from 'lucide-react';
 import { AuthProfileModal, LlmClientConfig } from '@/components/AuthProfileModal';
@@ -21,6 +21,16 @@ export default function HomePage() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [ephemeralDb, setEphemeralDb] = useState(false);
   const [loadingInit, setLoadingInit] = useState(true);
+  const cartRef = useRef<CartSummary | null>(null);
+  const ordersRef = useRef<Order[]>([]);
+
+  useEffect(() => {
+    cartRef.current = cart;
+  }, [cart]);
+
+  useEffect(() => {
+    ordersRef.current = orders;
+  }, [orders]);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<'profile' | 'auth' | 'engine'>('profile');
@@ -57,25 +67,27 @@ export default function HomePage() {
   const applyCartSnapshot = useCallback(
     (nextCart: CartSummary | null) => {
       const normalized = nextCart && nextCart.item_count > 0 ? nextCart : null;
+      cartRef.current = normalized;
       setCart(normalized);
       if (user) {
-        persistSnap(user.id, normalized, orders);
+        persistSnap(user.id, normalized, ordersRef.current);
       }
     },
-    [user, orders, persistSnap]
+    [user, persistSnap]
   );
 
   const applyOrderSnapshot = useCallback(
     (nextOrder: Order) => {
       setOrders((prev) => {
         const next = [nextOrder, ...prev.filter((o) => o.id !== nextOrder.id)];
+        ordersRef.current = next;
         if (user) {
-          persistSnap(user.id, cart, next);
+          persistSnap(user.id, cartRef.current, next);
         }
         return next;
       });
     },
-    [user, cart, persistSnap]
+    [user, persistSnap]
   );
 
   const refreshCartAndOrders = useCallback(

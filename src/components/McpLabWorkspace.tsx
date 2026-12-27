@@ -287,7 +287,7 @@ export function McpLabWorkspace() {
   );
 
   function copyBlock(key: string, val: string) {
-    navigator.clipboard.writeText(val);
+    navigator.clipboard?.writeText(val).catch(() => {});
     setCopied(key);
     setTimeout(() => setCopied(''), 1800);
   }

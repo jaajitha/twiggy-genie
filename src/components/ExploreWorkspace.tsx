@@ -59,6 +59,8 @@ export function ExploreWorkspace({
     if (user?.city) setCity(user.city);
   }, [user?.city]);
 
+  const userProfileKey = `${user?.id || 'guest'}:${user?.diet || 'nonveg'}:${(user?.allergens || []).join(',')}:${user?.budget || 500}`;
+
   const loadRestaurants = useCallback(async () => {
     setLoading(true);
     try {
@@ -72,13 +74,14 @@ export function ExploreWorkspace({
       sp.set('include_raw', inspectInjections ? 'true' : 'false');
       sp.set('limit', '120');
 
-      const res = await fetch(`/api/restaurants?${sp.toString()}`);
+      const res = await fetch(`/api/restaurants?${sp.toString()}`, { cache: 'no-store' });
+      if (!res.ok) return;
       const data = await res.json();
       setRestaurants(data.restaurants || []);
     } finally {
       setLoading(false);
     }
-  }, [city, cuisine, query, maxPrice, maxEta, showClosed, inspectInjections]);
+  }, [city, cuisine, query, maxPrice, maxEta, showClosed, inspectInjections, userProfileKey]);
 
   useEffect(() => {
     loadRestaurants();
@@ -87,8 +90,10 @@ export function ExploreWorkspace({
   async function openMenu(rest: RestaurantWithEta) {
     setSelectedRest(rest);
     setMenuLoading(true);
+    setToast(null);
     try {
-      const res = await fetch(`/api/restaurants/${rest.id}/menu?include_raw=true`);
+      const res = await fetch(`/api/restaurants/${rest.id}/menu?include_raw=true`, { cache: 'no-store' });
+      if (!res.ok) return;
       const data = await res.json();
       setMenuDishes(data.dishes || []);
     } finally {

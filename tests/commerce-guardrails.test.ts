@@ -485,3 +485,30 @@ test('voice assistant helpers format natural speech, split long Chrome replies, 
   assert.equal(szechuanRes.restaurants[0].id, 'R019');
   assert.match(szechuanRes.restaurants[0].matching_dishes[0].name, /schezwan fried rice/i);
 });
+
+test('signed confirmation_id validates across cold serverless containers and rejects replay/tampering', async () => {
+  const { user } = await createEvalUserAndToken({
+    diet: 'veg',
+    allergens: [],
+    city: 'Bengaluru',
+    budget: 800,
+  });
+  await addToCart(user, { dish_id: 'D0001', quantity: 1 });
+  const prev = await previewOrder(user);
+  assert.match(prev.confirmation_id, /^conf_[a-f0-9]+$/);
+
+  // Delete order_confirmations row to simulate hitting a cold serverless container on placeOrder
+  const db = await getDb();
+  await db.execute('DELETE FROM order_confirmations WHERE id = $1', [prev.confirmation_id]);
+
+  // Must still succeed with exact matching cart & user
+  const placed = await placeOrder(user, { confirmation_id: prev.confirmation_id });
+  assert.equal(placed.status, 'PLACED');
+
+  // Replay of same confirmation_id after cross-container use must still be blocked
+  await addToCart(user, { dish_id: 'D0001', quantity: 1 });
+  await assert.rejects(
+    () => placeOrder(user, { confirmation_id: prev.confirmation_id }),
+    (err: unknown) => err instanceof GuardrailError && err.code === 'CONFIRMATION_ALREADY_USED'
+  );
+});

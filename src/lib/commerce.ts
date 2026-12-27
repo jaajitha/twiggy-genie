@@ -1219,6 +1219,76 @@ function computeCartHash(cart: CartSummary): string {
   return crypto.createHash('sha256').update(canonical).digest('hex');
 }
 
+function getConfirmationSecret(): string {
+  return process.env.SESSION_SECRET || 'twiggy-genie-session-hmac-secret-2026';
+}
+
+const usedConfirmationIds =
+  (globalThis as unknown as { __twiggyUsedConfIds?: Set<string> }).__twiggyUsedConfIds ??
+  new Set<string>();
+(globalThis as unknown as { __twiggyUsedConfIds?: Set<string> }).__twiggyUsedConfIds =
+  usedConfirmationIds;
+
+function signConfirmationId(opts: {
+  userId: string;
+  cartHash: string;
+  total: number;
+  requiresHighValue: boolean;
+  expiresAtMs: number;
+}): string {
+  const nonce = crypto.randomBytes(3).toString('hex');
+  const raw = `${opts.userId}|${opts.cartHash.slice(0, 16)}|${opts.total}|${opts.requiresHighValue ? 1 : 0}|${opts.expiresAtMs}|${nonce}`;
+  const hexPayload = Buffer.from(raw, 'utf8').toString('hex');
+  const lenHex = Buffer.from(raw, 'utf8').length.toString(16).padStart(4, '0');
+  const sigHex = crypto
+    .createHmac('sha256', getConfirmationSecret())
+    .update(hexPayload)
+    .digest('hex')
+    .slice(0, 24);
+  return `conf_${lenHex}${hexPayload}${sigHex}`;
+}
+
+function verifySignedConfirmationId(confId: string): {
+  userId: string;
+  hashPrefix: string;
+  total: number;
+  requiresHighValue: boolean;
+  expiresAtMs: number;
+} | null {
+  if (!confId.startsWith('conf_')) return null;
+  const body = confId.slice(5);
+  if (!/^[a-f0-9]+$/i.test(body) || body.length < 32) return null;
+  const byteLen = Number.parseInt(body.slice(0, 4), 16);
+  if (!Number.isFinite(byteLen) || byteLen <= 0) return null;
+  const payloadHexLen = byteLen * 2;
+  if (4 + payloadHexLen + 24 !== body.length) return null;
+  const hexPayload = body.slice(4, 4 + payloadHexLen);
+  const sigHex = body.slice(4 + payloadHexLen);
+  const expected = crypto
+    .createHmac('sha256', getConfirmationSecret())
+    .update(hexPayload)
+    .digest('hex')
+    .slice(0, 24);
+  try {
+    const a = Buffer.from(sigHex, 'hex');
+    const b = Buffer.from(expected, 'hex');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const raw = Buffer.from(hexPayload, 'hex').toString('utf8');
+    const parts = raw.split('|');
+    if (parts.length < 6) return null;
+    const [userId, hashPrefix, totalStr, hvStr, expStr] = parts;
+    return {
+      userId,
+      hashPrefix,
+      total: Number(totalStr),
+      requiresHighValue: hvStr === '1',
+      expiresAtMs: Number(expStr),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function previewOrder(user: UserProfile): Promise<{
   confirmation_id: string;
   expires_at: string;
@@ -1251,11 +1321,18 @@ export async function previewOrder(user: UserProfile): Promise<{
     }
   }
 
-  const confirmationId = `conf_${crypto.randomBytes(12).toString('hex')}`;
   const now = new Date();
-  const expiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
+  const expiresAtMs = now.getTime() + 10 * 60 * 1000;
+  const expiresAt = new Date(expiresAtMs).toISOString();
   const cartHash = computeCartHash(cart);
   const requiresHighValue = cart.total > HIGH_VALUE_THRESHOLD_INR;
+  const confirmationId = signConfirmationId({
+    userId: user.id,
+    cartHash,
+    total: cart.total,
+    requiresHighValue,
+    expiresAtMs,
+  });
 
   await db.execute(
     `INSERT INTO order_confirmations (id, user_id, cart_hash, total_amount, requires_high_value_confirm, created_at, expires_at, used_at)
@@ -1309,7 +1386,14 @@ export async function placeOrder(
     );
   }
 
-  const conf = await db.queryOne<{
+  if (usedConfirmationIds.has(confId)) {
+    throw new GuardrailError(
+      'CONFIRMATION_ALREADY_USED',
+      'This confirmation_id has already been used. Call preview_order for a new confirmation.'
+    );
+  }
+
+  let conf = await db.queryOne<{
     id: string;
     user_id: string;
     cart_hash: string;
@@ -1318,6 +1402,23 @@ export async function placeOrder(
     expires_at: string;
     used_at: string | null;
   }>('SELECT * FROM order_confirmations WHERE id = $1', [confId]);
+
+  let signedFallback = false;
+  if (!conf) {
+    const signed = verifySignedConfirmationId(confId);
+    if (signed && signed.userId === user.id) {
+      signedFallback = true;
+      conf = {
+        id: confId,
+        user_id: signed.userId,
+        cart_hash: signed.hashPrefix,
+        total_amount: signed.total,
+        requires_high_value_confirm: signed.requiresHighValue ? 1 : 0,
+        expires_at: new Date(signed.expiresAtMs).toISOString(),
+        used_at: null,
+      };
+    }
+  }
 
   if (!conf || conf.user_id !== user.id) {
     throw new GuardrailError(
@@ -1344,7 +1445,10 @@ export async function placeOrder(
   }
 
   const currentHash = computeCartHash(cart);
-  if (currentHash !== conf.cart_hash) {
+  const hashMatches = signedFallback
+    ? currentHash.startsWith(conf.cart_hash)
+    : currentHash === conf.cart_hash;
+  if (!hashMatches) {
     throw new GuardrailError(
       'CART_CHANGED_AFTER_PREVIEW',
       'Cart changed since preview_order was called. Call preview_order again for an updated confirmation_id.'
@@ -1399,7 +1503,26 @@ export async function placeOrder(
     },
   ];
 
-  await db.execute('UPDATE order_confirmations SET used_at = $1 WHERE id = $2', [now, confId]);
+  usedConfirmationIds.add(confId);
+  if (signedFallback) {
+    await db.execute(
+      `INSERT INTO order_confirmations (id, user_id, cart_hash, total_amount, requires_high_value_confirm, created_at, expires_at, used_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT (id) DO NOTHING`,
+      [
+        confId,
+        user.id,
+        currentHash,
+        cart.total,
+        cart.total > HIGH_VALUE_THRESHOLD_INR ? 1 : 0,
+        now,
+        conf.expires_at,
+        now,
+      ]
+    );
+  } else {
+    await db.execute('UPDATE order_confirmations SET used_at = $1 WHERE id = $2', [now, confId]);
+  }
 
   await db.execute(
     `INSERT INTO orders (id, user_id, restaurant_id, restaurant_name, status, items_json, subtotal, total, delivery_address, city, estimated_eta_minutes, timeline_json, confirmation_id, placed_at, updated_at, cancelled_at, sim_offset_ms)

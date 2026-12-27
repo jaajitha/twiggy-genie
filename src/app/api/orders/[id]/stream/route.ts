@@ -19,12 +19,32 @@ export async function GET(
       let lastStatus = '';
       let lastTimelineLen = -1;
       let ticks = 0;
+      let closed = false;
+      let timer: ReturnType<typeof setInterval> | null = null;
+
+      const closeStream = () => {
+        if (closed) return;
+        closed = true;
+        if (timer) {
+          clearInterval(timer);
+          timer = null;
+        }
+        try {
+          controller.close();
+        } catch {}
+      };
 
       const sendEvent = (event: string, data: unknown) => {
-        controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        } catch {
+          closeStream();
+        }
       };
 
       const poll = async () => {
+        if (closed) return;
         try {
           const order = await trackOrder(user, id);
           if (order.status !== lastStatus || order.timeline.length !== lastTimelineLen) {
@@ -35,24 +55,21 @@ export async function GET(
             sendEvent('heartbeat', { status: order.status, ts: Date.now() });
           }
           if (order.status === 'DELIVERED' || order.status === 'CANCELLED' || ticks >= 45) {
-            clearInterval(timer);
-            controller.close();
+            closeStream();
           }
         } catch (err) {
           sendEvent('error', { message: err instanceof Error ? err.message : 'Stream error' });
-          clearInterval(timer);
-          controller.close();
+          closeStream();
         }
         ticks += 1;
       };
 
       await poll();
-      const timer = setInterval(poll, 2000);
+      if (!closed) {
+        timer = setInterval(poll, 2000);
+      }
       req.signal.addEventListener('abort', () => {
-        clearInterval(timer);
-        try {
-          controller.close();
-        } catch {}
+        closeStream();
       });
     },
   });

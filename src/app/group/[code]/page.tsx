@@ -48,22 +48,27 @@ export default function GroupOrderPage() {
 
   useEffect(() => {
     fetchGroup();
+    if (group?.status === 'ORDERED') return;
     const t = setInterval(fetchGroup, 2500);
     return () => clearInterval(t);
-  }, [fetchGroup]);
+  }, [fetchGroup, group?.status]);
 
   useEffect(() => {
     if (!group?.city) return;
     fetch(`/api/restaurants?city=${encodeURIComponent(group.city)}&limit=15`)
-      .then((r) => r.json())
-      .then((d) => setRestaurants(d.restaurants || []));
+      .then((r) => (r.ok ? r.json() : { restaurants: [] }))
+      .then((d) => setRestaurants(d.restaurants || []))
+      .catch(() => {});
   }, [group?.city]);
 
   async function loadRestMenu(r: RestaurantWithEta) {
     setSelectedRest(r);
-    const res = await fetch(`/api/restaurants/${r.id}/menu`);
-    const data = await res.json();
-    setDishes(data.dishes || []);
+    try {
+      const res = await fetch(`/api/restaurants/${r.id}/menu`);
+      if (!res.ok) return;
+      const data = await res.json();
+      setDishes(data.dishes || []);
+    } catch {}
   }
 
   async function handleJoin(e: React.FormEvent) {
@@ -161,7 +166,7 @@ export default function GroupOrderPage() {
 
         <button
           onClick={() => {
-            navigator.clipboard.writeText(window.location.href);
+            navigator.clipboard?.writeText(window.location.href).catch(() => {});
             setCopied(true);
             setTimeout(() => setCopied(false), 1800);
           }}

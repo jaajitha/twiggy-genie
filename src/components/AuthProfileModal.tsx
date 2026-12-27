@@ -471,7 +471,7 @@ export function AuthProfileModal({
                         <button
                           type="button"
                           onClick={() => {
-                            navigator.clipboard.writeText(mcpToken);
+                            navigator.clipboard?.writeText(mcpToken).catch(() => {});
                             setCopiedToken(true);
                             setTimeout(() => setCopiedToken(false), 1800);
                           }}
