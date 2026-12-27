@@ -5,6 +5,7 @@ import { analyzeTurnConfirmationContext, createGenieAgent, extractPendingCartFro
 import { getUserPreferenceMemory, previewOrder } from '@/lib/commerce';
 import { createOfflineDemoStreamResponse } from '@/lib/demo-agent';
 import { resolveLanguageModelOptional } from '@/lib/llm-provider';
+import { enforceRateLimit } from '@/lib/rate-limit';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -18,6 +19,14 @@ export async function POST(req: Request) {
     });
   }
 
+  const limited = enforceRateLimit(req, {
+    bucket: 'chat',
+    max: 25,
+    windowMs: 60_000,
+    userId: user.id,
+  });
+  if (limited) return limited;
+
   try {
     const body = (await req.json()) as {
       messages: UIMessage[];
@@ -30,7 +39,8 @@ export async function POST(req: Request) {
       };
     };
 
-    const messages = Array.isArray(body.messages) ? body.messages : [];
+    const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+    const messages = rawMessages.length > 40 ? rawMessages.slice(-40) : rawMessages;
     const headerKey = req.headers.get('x-llm-api-key') || body.llmOverride?.apiKey;
     const headerProvider = req.headers.get('x-llm-provider') || body.llmOverride?.provider;
     const headerModel = req.headers.get('x-llm-model') || body.llmOverride?.model;

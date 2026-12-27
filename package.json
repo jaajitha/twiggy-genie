@@ -8,6 +8,7 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
+    "test:e2e": "node tests/e2e-browser.mjs",
     "eval": "tsx evals/run-evals.ts"
   },
   "dependencies": {
@@ -34,6 +35,7 @@
     "@types/pg": "^8.11.11",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
+    "playwright-core": "^1.66.1",
     "postcss": "^8.5.3",
     "tailwindcss": "^4.2.1",
     "tsx": "^4.21.0",

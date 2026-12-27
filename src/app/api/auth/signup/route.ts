@@ -1,9 +1,17 @@
 import { NextResponse } from 'next/server';
 import { setAuthCookiesOnResponse, signupUser } from '@/lib/auth';
+import { enforceRateLimit } from '@/lib/rate-limit';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request) {
+  const limited = enforceRateLimit(req, {
+    bucket: 'auth_signup',
+    max: 10,
+    windowMs: 60_000,
+  });
+  if (limited) return limited;
+
   try {
     const body = await req.json();
     const { user, token } = await signupUser({

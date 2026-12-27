@@ -1,9 +1,17 @@
 import { NextResponse } from 'next/server';
 import { completePasswordReset, requestPasswordReset, setAuthCookiesOnResponse } from '@/lib/auth';
+import { enforceRateLimit } from '@/lib/rate-limit';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request) {
+  const limited = enforceRateLimit(req, {
+    bucket: 'forgot_password',
+    max: 8,
+    windowMs: 60_000,
+  });
+  if (limited) return limited;
+
   try {
     const body = (await req.json()) as {
       action?: 'request' | 'reset';
@@ -28,7 +36,15 @@ export async function POST(req: Request) {
 
     const result = await requestPasswordReset(body.email || '');
     return NextResponse.json(
-      { ok: true, ...result },
+      {
+        ok: true,
+        email: result.email,
+        expires_in_minutes: result.expires_in_minutes,
+        delivery_mode: result.delivery_mode,
+        ...(result.delivery_mode === 'demo'
+          ? { verification_code: result.verification_code }
+          : {}),
+      },
       { headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (err) {

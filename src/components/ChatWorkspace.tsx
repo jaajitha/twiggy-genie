@@ -586,6 +586,12 @@ function parseHumanChatError(rawMsg: string): { isAuth: boolean; text: string } 
       clean = parsed.message || parsed.error || clean;
     } catch {}
   }
+  if (/rate_limited|too many requests|429/i.test(clean)) {
+    return {
+      isAuth: false,
+      text: clean.includes('Too many') ? clean : 'Too many quick messages — please pause a few seconds and retry.',
+    };
+  }
   const isAuth = /sign in|unauthorized|401|session/i.test(clean);
   if (isAuth) {
     return {
@@ -858,58 +864,64 @@ export function ChatWorkspace({
       }
 
       const chunk = chunks[idx];
-      if (voicesRef.current.length === 0) {
-        try {
-          voicesRef.current = window.speechSynthesis.getVoices();
-        } catch {}
-      }
-      const utter = new SpeechSynthesisUtterance(chunk);
-      utteranceRef.current = utter;
-      const preferred = pickPreferredVoice(voicesRef.current, latestHinglishRef.current);
-      if (preferred) utter.voice = preferred;
-      utter.lang = preferred?.lang || 'en-IN';
-      utter.rate = 1.02;
-
-      let settled = false;
-      const watchdog = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          try {
-            window.speechSynthesis.cancel();
-          } catch {}
-          speakIndex(idx + 1);
-        }
-      }, Math.max(8000, chunk.length * 105));
-
-      const advance = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(watchdog);
-        speakIndex(idx + 1);
-      };
-
-      utter.onend = advance;
-      utter.onerror = (ev) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(watchdog);
-        if (ev?.error === 'canceled' || ev?.error === 'interrupted') {
-          setIsSpeakingVoice(false);
-          return;
-        }
-        // On non-abort synthesis errors, still advance so hands-free session never freezes
-        speakIndex(idx + 1);
-      };
-
-      setIsSpeakingVoice(true);
       try {
+        if (voicesRef.current.length === 0) {
+          try {
+            voicesRef.current = window.speechSynthesis.getVoices();
+          } catch {}
+        }
+        const utter = new SpeechSynthesisUtterance(chunk);
+        utteranceRef.current = utter;
+        const preferred = pickPreferredVoice(voicesRef.current, latestHinglishRef.current);
+        if (
+          preferred &&
+          typeof SpeechSynthesisVoice !== 'undefined' &&
+          preferred instanceof SpeechSynthesisVoice
+        ) {
+          try {
+            utter.voice = preferred;
+          } catch {}
+        }
+        utter.lang = preferred?.lang || 'en-IN';
+        utter.rate = 1.02;
+
+        let settled = false;
+        const watchdog = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            try {
+              window.speechSynthesis.cancel();
+            } catch {}
+            speakIndex(idx + 1);
+          }
+        }, Math.max(8000, chunk.length * 105));
+
+        const advance = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(watchdog);
+          speakIndex(idx + 1);
+        };
+
+        utter.onend = advance;
+        utter.onerror = (ev) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(watchdog);
+          if (ev?.error === 'canceled' || ev?.error === 'interrupted') {
+            setIsSpeakingVoice(false);
+            return;
+          }
+          // On non-abort synthesis errors, still advance so hands-free session never freezes
+          speakIndex(idx + 1);
+        };
+
+        setIsSpeakingVoice(true);
         if (window.speechSynthesis.paused) {
           window.speechSynthesis.resume();
         }
         window.speechSynthesis.speak(utter);
       } catch {
-        settled = true;
-        clearTimeout(watchdog);
         setIsSpeakingVoice(false);
         onDone();
       }

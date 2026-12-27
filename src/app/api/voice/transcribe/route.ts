@@ -1,4 +1,5 @@
 import { authenticateRequest } from '@/lib/auth';
+import { enforceRateLimit } from '@/lib/rate-limit';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -11,6 +12,14 @@ export async function POST(req: Request) {
   if (!user) {
     return Response.json({ error: 'Please sign in to use voice ordering.' }, { status: 401 });
   }
+
+  const limited = enforceRateLimit(req, {
+    bucket: 'voice_transcribe',
+    max: 20,
+    windowMs: 60_000,
+    userId: user.id,
+  });
+  if (limited) return limited;
 
   const groqKey = process.env.GROQ_API_KEY?.trim() || req.headers.get('x-groq-api-key')?.trim();
   if (!groqKey) {

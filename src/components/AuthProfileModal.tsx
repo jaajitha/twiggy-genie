@@ -63,7 +63,10 @@ export function AuthProfileModal({
   const [tab, setTab] = useState<'profile' | 'auth' | 'engine'>(initialMode);
   const [authSubMode, setAuthSubMode] = useState<'login' | 'signup' | 'forgot'>('login');
   const [showPassword, setShowPassword] = useState(false);
-  const [resetCodeSent, setResetCodeSent] = useState('');
+  const [resetSentInfo, setResetSentInfo] = useState<{
+    code?: string;
+    mode: 'email' | 'demo';
+  } | null>(null);
   const [resetCodeInput, setResetCodeInput] = useState('');
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -93,7 +96,7 @@ export function AuthProfileModal({
     if (open) {
       setTab(user ? initialMode : initialMode === 'engine' ? 'engine' : 'auth');
       setErr('');
-      setResetCodeSent('');
+      setResetSentInfo(null);
       setResetCodeInput('');
       setNewPasswordInput('');
       setShowPassword(false);
@@ -170,7 +173,10 @@ export function AuthProfileModal({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not send reset code');
-      setResetCodeSent(data.verification_code || '');
+      setResetSentInfo({
+        code: data.verification_code || undefined,
+        mode: data.delivery_mode === 'email' ? 'email' : 'demo',
+      });
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Reset error');
     } finally {
@@ -195,7 +201,7 @@ export function AuthProfileModal({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Password reset failed');
-      setResetCodeSent('');
+      setResetSentInfo(null);
       setResetCodeInput('');
       setNewPasswordInput('');
       setAuthSubMode('login');
@@ -314,7 +320,7 @@ export function AuthProfileModal({
                       type="button"
                       onClick={() => {
                         setErr('');
-                        setResetCodeSent('');
+                        setResetSentInfo(null);
                         setAuthSubMode('forgot');
                       }}
                       className="font-bold text-[#FF5A1F] hover:underline shrink-0 cursor-pointer"
@@ -556,7 +562,7 @@ export function AuthProfileModal({
                       type="button"
                       onClick={() => {
                         setErr('');
-                        setResetCodeSent('');
+                        setResetSentInfo(null);
                         setAuthSubMode('forgot');
                       }}
                       className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
@@ -570,7 +576,7 @@ export function AuthProfileModal({
                   </div>
 
                   {authSubMode === 'forgot' ? (
-                    !resetCodeSent ? (
+                    !resetSentInfo ? (
                       <form onSubmit={handleRequestReset} className="space-y-3">
                         <p className="text-xs text-slate-600">
                           Enter your registered account email to generate a 6-digit verification code and set a new password.
@@ -599,10 +605,21 @@ export function AuthProfileModal({
                     ) : (
                       <form onSubmit={handleCompleteReset} className="space-y-3">
                         <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
-                          Verification code ready for <strong>{email}</strong>:{' '}
-                          <span className="font-mono font-extrabold text-sm px-2 py-0.5 rounded bg-white border border-emerald-300 text-emerald-800">
-                            {resetCodeSent}
-                          </span>
+                          {resetSentInfo.mode === 'email' ? (
+                            <span>
+                              We emailed a 6-digit verification code to <strong>{email}</strong>. Enter it below to reset your password.
+                            </span>
+                          ) : (
+                            <span>
+                              <strong className="uppercase text-[10px] tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 mr-1.5">
+                                Demo Mode
+                              </strong>
+                              Verification code for <strong>{email}</strong>:{' '}
+                              <span className="font-mono font-extrabold text-sm px-2 py-0.5 rounded bg-white border border-emerald-300 text-emerald-800">
+                                {resetSentInfo.code}
+                              </span>
+                            </span>
+                          )}
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
@@ -676,7 +693,7 @@ export function AuthProfileModal({
                               type="button"
                               onClick={() => {
                                 setErr('');
-                                setResetCodeSent('');
+                                setResetSentInfo(null);
                                 setAuthSubMode('forgot');
                               }}
                               className="text-[11px] font-semibold text-[#FF5A1F] hover:underline cursor-pointer"

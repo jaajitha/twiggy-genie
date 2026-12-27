@@ -87,6 +87,7 @@ export function McpLabWorkspace() {
   ) {
     const res = await fetch('/mcp', {
       method: 'POST',
+      credentials: 'omit',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream',
@@ -124,9 +125,10 @@ export function McpLabWorkspace() {
       const { token: tok } = await r1.json();
       setToken(tok);
 
-      // Trap 1: Unauthenticated rejection
+      // Trap 1: Unauthenticated rejection (omit browser session cookies cleanly)
       const unauth = await fetch('/mcp', {
         method: 'POST',
+        credentials: 'omit',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
       });

@@ -421,15 +421,24 @@ export async function loginUser(input: {
   return { user: rowToUserProfile(row), token };
 }
 
+async function ensurePasswordResetSchema() {
+  const db = await getDb();
+  await db.execute(
+    'CREATE TABLE IF NOT EXISTS password_resets (email TEXT PRIMARY KEY, code TEXT NOT NULL, expires_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0)'
+  );
+  await db
+    .execute('ALTER TABLE password_resets ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0')
+    .catch(() => {});
+}
+
 export async function requestPasswordReset(emailInput: string): Promise<{
   email: string;
   verification_code: string;
   expires_in_minutes: number;
+  delivery_mode: 'email' | 'demo';
 }> {
   const db = await getDb();
-  await db.execute(
-    'CREATE TABLE IF NOT EXISTS password_resets (email TEXT PRIMARY KEY, code TEXT NOT NULL, expires_at TEXT NOT NULL)'
-  );
+  await ensurePasswordResetSchema();
   const email = emailInput.trim().toLowerCase();
   if (!email || !email.includes('@')) {
     throw new Error('Please enter a valid email address.');
@@ -441,12 +450,34 @@ export async function requestPasswordReset(emailInput: string): Promise<{
   const code = String(crypto.randomInt(100000, 999999));
   const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
   await db.execute(
-    `INSERT INTO password_resets (email, code, expires_at)
-     VALUES ($1, $2, $3)
-     ON CONFLICT (email) DO UPDATE SET code = EXCLUDED.code, expires_at = EXCLUDED.expires_at`,
+    `INSERT INTO password_resets (email, code, expires_at, attempts)
+     VALUES ($1, $2, $3, 0)
+     ON CONFLICT (email) DO UPDATE SET code = EXCLUDED.code, expires_at = EXCLUDED.expires_at, attempts = 0`,
     [email, code, expiresAt]
   );
-  return { email, verification_code: code, expires_in_minutes: 15 };
+
+  let delivery_mode: 'email' | 'demo' = 'demo';
+  const resendKey = process.env.RESEND_API_KEY?.trim();
+  if (resendKey) {
+    const emailRes = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: process.env.EMAIL_FROM || 'Twiggy Genie <onboarding@resend.dev>',
+        to: [email],
+        subject: 'Twiggy Genie Password Reset Verification Code',
+        html: `<p>Your Twiggy Genie password reset code is <strong>${code}</strong>. It expires in 15 minutes.</p>`,
+      }),
+    }).catch(() => null);
+    if (emailRes?.ok) {
+      delivery_mode = 'email';
+    }
+  }
+
+  return { email, verification_code: code, expires_in_minutes: 15, delivery_mode };
 }
 
 export async function completePasswordReset(input: {
@@ -455,20 +486,36 @@ export async function completePasswordReset(input: {
   newPassword: string;
 }): Promise<{ user: UserProfile; token: string }> {
   const db = await getDb();
+  await ensurePasswordResetSchema();
   const email = input.email.trim().toLowerCase();
   const code = input.code.trim();
   if (!input.newPassword || input.newPassword.length < 6) {
     throw new Error('New password must be at least 6 characters.');
   }
-  const resetRow = await db.queryOne<{ email: string; code: string; expires_at: string }>(
-    'SELECT email, code, expires_at FROM password_resets WHERE email = $1',
-    [email]
-  );
-  if (!resetRow || resetRow.code !== code) {
+  const resetRow = await db.queryOne<{
+    email: string;
+    code: string;
+    expires_at: string;
+    attempts?: number;
+  }>('SELECT email, code, expires_at, attempts FROM password_resets WHERE email = $1', [email]);
+  if (!resetRow) {
     throw new Error('Invalid verification code. Please request a fresh code.');
   }
   if (Date.now() > new Date(resetRow.expires_at).getTime()) {
+    await db.execute('DELETE FROM password_resets WHERE email = $1', [email]);
     throw new Error('Verification code expired. Please request a new code.');
+  }
+  if (resetRow.code !== code) {
+    const nextAttempts = Number(resetRow.attempts ?? 0) + 1;
+    if (nextAttempts >= 5) {
+      await db.execute('DELETE FROM password_resets WHERE email = $1', [email]);
+      throw new Error('Too many incorrect verification attempts. Please request a fresh code.');
+    }
+    await db.execute('UPDATE password_resets SET attempts = $1 WHERE email = $2', [
+      nextAttempts,
+      email,
+    ]);
+    throw new Error('Invalid verification code. Please check the 6-digit code and try again.');
   }
   const userRow = await db.queryOne<DbUserRow>('SELECT * FROM users WHERE email = $1', [email]);
   if (!userRow) {
