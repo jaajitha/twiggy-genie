@@ -42,6 +42,15 @@ import {
 } from './BrandGraphics';
 import { CityVibe } from './Navbar';
 import { LlmClientConfig } from './AuthProfileModal';
+import {
+  formatTextForSpeech,
+  getSharedAudioContext,
+  isVoiceStopCommand,
+  normalizeVoiceOrderTranscript,
+  pickPreferredVoice,
+  playVoiceCue,
+  splitSpeechChunks,
+} from '@/lib/voice-assistant';
 
 function renderFormattedText(text: string) {
   const lines = text.split('\n');
@@ -614,8 +623,12 @@ export function ChatWorkspace({
   const [voiceSpeak, setVoiceSpeak] = useState(false);
   const [voiceSessionActive, setVoiceSessionActive] = useState(false);
   const [listening, setListening] = useState(false);
+  const [transcribingVoice, setTranscribingVoice] = useState(false);
   const [isSpeakingVoice, setIsSpeakingVoice] = useState(false);
   const [interimTranscript, setInterimTranscript] = useState('');
+  const [micMode, setMicMode] = useState<'auto' | 'browser' | 'whisper'>('auto');
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [micLevel, setMicLevel] = useState(0);
   const [groupLink, setGroupLink] = useState<string | null>(null);
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [featuredPicks, setFeaturedPicks] = useState<
@@ -679,6 +692,28 @@ export function ChatWorkspace({
   const recognitionRef = useRef<any>(null);
   const voiceSessionRef = useRef(false);
   const voiceSpeakRef = useRef(false);
+  const autoEnabledSpeakRef = useRef(false);
+  const micModeRef = useRef<'auto' | 'browser' | 'whisper'>('auto');
+  const voiceSessionTokenRef = useRef(0);
+  const latestHinglishRef = useRef(hinglishMode);
+  const latestUserRef = useRef(user);
+  const latestLlmConfigRef = useRef(llmConfig);
+  const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
+  const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const ttsAbortRef = useRef(false);
+  const ttsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const resumeListenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingTranscriptRef = useRef('');
+  const handledRecognitionResultRef = useRef(false);
+  const noSpeechRetriesRef = useRef(0);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const vadIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const vadSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const recordingDiscardRef = useRef(false);
+  const heardSpeechRef = useRef(false);
+  const sendTextRef = useRef<(txt: string) => void>(() => {});
+  const startVoiceRef = useRef<(playTone?: boolean) => void>(() => {});
 
   useEffect(() => {
     voiceSessionRef.current = voiceSessionActive;
@@ -688,54 +723,199 @@ export function ChatWorkspace({
     voiceSpeakRef.current = voiceSpeak;
   }, [voiceSpeak]);
 
-  function playVoiceTone(kind: 'start' | 'heard' | 'complete' | 'stop') {
-    if (typeof window === 'undefined') return;
-    try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      const now = ctx.currentTime;
-      const notes =
-        kind === 'start'
-          ? [523.25, 659.25]
-          : kind === 'heard'
-            ? [783.99]
-            : kind === 'complete'
-              ? [523.25, 659.25, 783.99, 1046.5]
-              : [440, 329.63];
+  useEffect(() => {
+    micModeRef.current = micMode;
+  }, [micMode]);
 
-      notes.forEach((freq, idx) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(freq, now + idx * 0.08);
-        gain.gain.setValueAtTime(0.0001, now + idx * 0.08);
-        gain.gain.exponentialRampToValueAtTime(0.12, now + idx * 0.08 + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.08 + 0.16);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(now + idx * 0.08);
-        osc.stop(now + idx * 0.08 + 0.17);
-      });
-      setTimeout(() => ctx.close().catch(() => {}), 800);
-    } catch {}
+  useEffect(() => {
+    latestHinglishRef.current = hinglishMode;
+  }, [hinglishMode]);
+
+  useEffect(() => {
+    latestUserRef.current = user;
+  }, [user]);
+
+  useEffect(() => {
+    latestLlmConfigRef.current = llmConfig;
+  }, [llmConfig]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const loadVoices = () => {
+      try {
+        voicesRef.current = window.speechSynthesis.getVoices();
+      } catch {}
+    };
+    loadVoices();
+    window.speechSynthesis.addEventListener?.('voiceschanged', loadVoices);
+    return () => {
+      window.speechSynthesis.removeEventListener?.('voiceschanged', loadVoices);
+    };
+  }, []);
+
+  function cancelTts() {
+    ttsAbortRef.current = true;
+    if (ttsTimerRef.current) {
+      clearTimeout(ttsTimerRef.current);
+      ttsTimerRef.current = null;
+    }
+    utteranceRef.current = null;
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+          window.speechSynthesis.cancel();
+        }
+      } catch {}
+    }
+    setIsSpeakingVoice(false);
   }
 
-  function stopVoiceSession() {
+  function cleanupMicOnly() {
+    if (resumeListenTimerRef.current) {
+      clearTimeout(resumeListenTimerRef.current);
+      resumeListenTimerRef.current = null;
+    }
+    if (vadIntervalRef.current) {
+      clearInterval(vadIntervalRef.current);
+      vadIntervalRef.current = null;
+    }
+    if (vadSourceRef.current) {
+      try {
+        vadSourceRef.current.disconnect();
+      } catch {}
+      vadSourceRef.current = null;
+    }
+    const rec = recognitionRef.current;
+    recognitionRef.current = null;
+    if (rec) {
+      try {
+        rec.onresult = null;
+        rec.onerror = null;
+        rec.onend = null;
+        rec.abort?.();
+        rec.stop?.();
+      } catch {}
+    }
+    const mr = mediaRecorderRef.current;
+    if (mr && mr.state === 'recording') {
+      recordingDiscardRef.current = true;
+      try {
+        mr.stop();
+      } catch {}
+    }
+    mediaRecorderRef.current = null;
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+    pendingTranscriptRef.current = '';
+    setListening(false);
+    setTranscribingVoice(false);
+    setInterimTranscript('');
+    setMicLevel(0);
+  }
+
+  function stopVoiceSession(playStopTone = true) {
+    voiceSessionTokenRef.current += 1;
     setVoiceSessionActive(false);
     voiceSessionRef.current = false;
-    setListening(false);
-    setInterimTranscript('');
-    try {
-      recognitionRef.current?.stop?.();
-    } catch {}
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-      setIsSpeakingVoice(false);
+    if (autoEnabledSpeakRef.current) {
+      autoEnabledSpeakRef.current = false;
+      setVoiceSpeak(false);
+      voiceSpeakRef.current = false;
     }
-    playVoiceTone('stop');
+    cleanupMicOnly();
+    cancelTts();
+    setVoiceError(null);
+    if (playStopTone) playVoiceCue('stop');
+  }
+
+  function speakReplyAndContinue(rawText: string, sessionToken: number, onDone: () => void) {
+    const clean = formatTextForSpeech(rawText);
+    const chunks = splitSpeechChunks(clean);
+    if (chunks.length === 0 || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      onDone();
+      return;
+    }
+
+    cancelTts();
+    ttsAbortRef.current = false;
+
+    const speakIndex = (idx: number) => {
+      if (ttsAbortRef.current || sessionToken !== voiceSessionTokenRef.current) {
+        setIsSpeakingVoice(false);
+        return;
+      }
+      if (idx >= chunks.length) {
+        utteranceRef.current = null;
+        setIsSpeakingVoice(false);
+        onDone();
+        return;
+      }
+
+      const chunk = chunks[idx];
+      if (voicesRef.current.length === 0) {
+        try {
+          voicesRef.current = window.speechSynthesis.getVoices();
+        } catch {}
+      }
+      const utter = new SpeechSynthesisUtterance(chunk);
+      utteranceRef.current = utter;
+      const preferred = pickPreferredVoice(voicesRef.current, latestHinglishRef.current);
+      if (preferred) utter.voice = preferred;
+      utter.lang = preferred?.lang || 'en-IN';
+      utter.rate = 1.02;
+
+      let settled = false;
+      const watchdog = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try {
+            window.speechSynthesis.cancel();
+          } catch {}
+          speakIndex(idx + 1);
+        }
+      }, Math.max(8000, chunk.length * 105));
+
+      const advance = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(watchdog);
+        speakIndex(idx + 1);
+      };
+
+      utter.onend = advance;
+      utter.onerror = (ev) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(watchdog);
+        if (ev?.error === 'canceled' || ev?.error === 'interrupted') {
+          setIsSpeakingVoice(false);
+          return;
+        }
+        // On non-abort synthesis errors, still advance so hands-free session never freezes
+        speakIndex(idx + 1);
+      };
+
+      setIsSpeakingVoice(true);
+      try {
+        if (window.speechSynthesis.paused) {
+          window.speechSynthesis.resume();
+        }
+        window.speechSynthesis.speak(utter);
+      } catch {
+        settled = true;
+        clearTimeout(watchdog);
+        setIsSpeakingVoice(false);
+        onDone();
+      }
+    };
+
+    // Short delay prevents Chrome cancel() from aborting the immediately following speak()
+    ttsTimerRef.current = setTimeout(() => {
+      ttsTimerRef.current = null;
+      speakIndex(0);
+    }, 65);
   }
 
   const transport = useMemo(
@@ -748,7 +928,14 @@ export function ChatWorkspace({
 
   const { messages, sendMessage, status, error, stop, setMessages, clearError } = useChat({
     transport,
-    onFinish: ({ message }) => {
+    onError: (err) => {
+      const parsed = parseHumanChatError(err?.message || '');
+      if (voiceSessionRef.current) {
+        setVoiceError(parsed.text);
+        playVoiceCue('error');
+      }
+    },
+    onFinish: ({ message, isAbort }) => {
       onCartAndOrdersRefresh();
 
       const orderPlacedInMsg = message.parts?.some((p) => {
@@ -758,49 +945,42 @@ export function ChatWorkspace({
         return Boolean(out?.ok && out?.order);
       });
 
-      const shouldSpeak = voiceSpeakRef.current || voiceSessionRef.current;
-      if (shouldSpeak && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        if (!spokenIdsRef.current.has(message.id)) {
-          spokenIdsRef.current.add(message.id);
-          const text = message.parts
-            .map((p) => (p.type === 'text' ? p.text : ''))
-            .join(' ')
-            .replace(/`conf_[a-f0-9]+`/gi, 'confirmation locked')
-            .replace(/conf_[a-f0-9]+/gi, 'confirmation locked')
-            .replace(/[*`#⚠️🛡️🎉]/g, '')
-            .replace(/\s+/g, ' ')
-            .trim();
-
-          if (text) {
-            window.speechSynthesis.cancel();
-            const utter = new SpeechSynthesisUtterance(text);
-            utter.lang = hinglishMode ? 'en-IN' : 'en-IN';
-            utter.rate = 1.03;
-            setIsSpeakingVoice(true);
-            utter.onend = () => {
-              setIsSpeakingVoice(false);
-              if (orderPlacedInMsg) {
-                playVoiceTone('complete');
-                setVoiceSessionActive(false);
-                voiceSessionRef.current = false;
-              } else if (voiceSessionRef.current) {
-                // Auto-continue listening until the order is finished
-                setTimeout(() => {
-                  if (voiceSessionRef.current) startVoiceRecognition(false);
-                }, 260);
-              }
-            };
-            utter.onerror = () => setIsSpeakingVoice(false);
-            window.speechSynthesis.speak(utter);
-            return;
+      const sessionToken = voiceSessionTokenRef.current;
+      const finishTurn = () => {
+        if (sessionToken !== voiceSessionTokenRef.current) return;
+        if (orderPlacedInMsg) {
+          playVoiceCue('complete');
+          setVoiceSessionActive(false);
+          voiceSessionRef.current = false;
+          if (autoEnabledSpeakRef.current) {
+            autoEnabledSpeakRef.current = false;
+            setVoiceSpeak(false);
+            voiceSpeakRef.current = false;
           }
+        } else if (voiceSessionRef.current) {
+          resumeListenTimerRef.current = setTimeout(() => {
+            if (voiceSessionRef.current && sessionToken === voiceSessionTokenRef.current) {
+              startVoiceRef.current(false);
+            }
+          }, 380);
+        }
+      };
+
+      const shouldSpeak = !isAbort && (voiceSpeakRef.current || voiceSessionRef.current);
+      if (shouldSpeak && !spokenIdsRef.current.has(message.id)) {
+        spokenIdsRef.current.add(message.id);
+        const text = message.parts
+          .map((p) => (p.type === 'text' ? p.text : ''))
+          .join(' ')
+          .trim();
+        if (text) {
+          speakReplyAndContinue(text, sessionToken, finishTurn);
+          return;
         }
       }
 
-      if (orderPlacedInMsg) {
-        playVoiceTone('complete');
-        setVoiceSessionActive(false);
-        voiceSessionRef.current = false;
+      if (!isAbort) {
+        finishTurn();
       }
     },
   });
@@ -859,113 +1039,404 @@ export function ChatWorkspace({
 
   useEffect(() => {
     return () => {
-      try {
-        recognitionRef.current?.stop?.();
-      } catch {}
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
+      voiceSessionTokenRef.current += 1;
+      cleanupMicOnly();
+      cancelTts();
     };
   }, []);
 
   function handleSend(text: string) {
     const trimmed = text.trim();
     if (!trimmed) return;
-    if (!user) {
+    if (!latestUserRef.current) {
       onRequireAuth();
       return;
     }
+    cancelTts();
     clearError?.();
     sendMessage(
       { text: trimmed },
       {
         body: {
-          hinglishMode,
-          llmOverride: llmConfig,
+          hinglishMode: latestHinglishRef.current,
+          llmOverride: latestLlmConfigRef.current,
         },
       }
     );
     setInput('');
   }
 
-  function startVoiceRecognition(playTone = true) {
-    if (typeof window === 'undefined') return;
-    if (!user) {
-      onRequireAuth();
+  sendTextRef.current = handleSend;
+
+  function submitVoiceTranscript(rawTranscript: string) {
+    const cleaned = normalizeVoiceOrderTranscript(rawTranscript);
+    if (!cleaned) {
+      setVoiceError('Didn’t catch any words — tap Speak Now to try again.');
+      return;
+    }
+    if (isVoiceStopCommand(cleaned)) {
+      stopVoiceSession(true);
+      return;
+    }
+    noSpeechRetriesRef.current = 0;
+    setVoiceError(null);
+    playVoiceCue('heard');
+    setInput('');
+    sendTextRef.current(cleaned);
+  }
+
+  async function startWhisperRecording(sessionToken: number) {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setVoiceError('Microphone access is unavailable in this browser.');
+      setListening(false);
+      return;
+    }
+    if (typeof MediaRecorder === 'undefined') {
+      setVoiceError('Audio recording is not supported in this browser.');
+      setListening(false);
       return;
     }
 
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      if (sessionToken !== voiceSessionTokenRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      mediaStreamRef.current = stream;
+      recordingDiscardRef.current = false;
+      heardSpeechRef.current = false;
+      const chunks: Blob[] = [];
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        if (vadIntervalRef.current) {
+          clearInterval(vadIntervalRef.current);
+          vadIntervalRef.current = null;
+        }
+        if (vadSourceRef.current) {
+          try {
+            vadSourceRef.current.disconnect();
+          } catch {}
+          vadSourceRef.current = null;
+        }
+        stream.getTracks().forEach((t) => t.stop());
+        if (mediaStreamRef.current === stream) mediaStreamRef.current = null;
+        if (mediaRecorderRef.current === recorder) mediaRecorderRef.current = null;
+        setListening(false);
+        setMicLevel(0);
+
+        if (recordingDiscardRef.current || sessionToken !== voiceSessionTokenRef.current) {
+          return;
+        }
+        const totalBytes = chunks.reduce((acc, c) => acc + c.size, 0);
+        if ((!heardSpeechRef.current && totalBytes < 4000) || chunks.length === 0) {
+          setVoiceError('Didn’t hear speech — tap Speak Now and talk clearly.');
+          return;
+        }
+
+        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        if (blob.size < 250) {
+          setVoiceError('Audio clip was too short — tap Speak Now to try again.');
+          return;
+        }
+
+        setTranscribingVoice(true);
+        setInterimTranscript('Transcribing your voice...');
+        try {
+          const fd = new FormData();
+          fd.append('audio', blob, 'voice.webm');
+          fd.append('hinglish', String(latestHinglishRef.current));
+          const headers: Record<string, string> = {};
+          const cfg = latestLlmConfigRef.current;
+          if (cfg.provider === 'groq' && cfg.apiKey) {
+            headers['x-groq-api-key'] = cfg.apiKey;
+          }
+          const res = await fetch('/api/voice/transcribe', {
+            method: 'POST',
+            headers,
+            body: fd,
+          });
+          const data = (await res.json().catch(() => ({}))) as { ok?: boolean; text?: string; error?: string };
+          if (sessionToken !== voiceSessionTokenRef.current) return;
+          setTranscribingVoice(false);
+          setInterimTranscript('');
+          if (!res.ok || !data.ok) {
+            setVoiceError(data.error || 'Voice transcription failed.');
+            playVoiceCue('error');
+            return;
+          }
+          submitVoiceTranscript(data.text || '');
+        } catch {
+          if (sessionToken === voiceSessionTokenRef.current) {
+            setTranscribingVoice(false);
+            setInterimTranscript('');
+            setVoiceError('Network error during transcription — tap Speak Now to retry.');
+            playVoiceCue('error');
+          }
+        }
+      };
+
+      // Voice Activity Detection + real-time audio meter via unlocked shared AudioContext
+      const ctx = getSharedAudioContext();
+      if (ctx) {
+        const src = ctx.createMediaStreamSource(stream);
+        vadSourceRef.current = src;
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 512;
+        src.connect(analyser);
+        const dataArr = new Uint8Array(analyser.fftSize);
+        const startedAt = Date.now();
+        let silenceStart = Date.now();
+
+        vadIntervalRef.current = setInterval(() => {
+          if (sessionToken !== voiceSessionTokenRef.current || recorder.state !== 'recording') return;
+          if (ctx.state !== 'running') {
+            ctx.resume().catch(() => {});
+            return;
+          }
+          analyser.getByteTimeDomainData(dataArr);
+          let sum = 0;
+          for (let i = 0; i < dataArr.length; i++) {
+            const v = (dataArr[i] - 128) / 128;
+            sum += v * v;
+          }
+          const rms = Math.sqrt(sum / dataArr.length);
+          setMicLevel(Math.min(1, rms * 7));
+          const nowMs = Date.now();
+          if (rms > 0.02) {
+            heardSpeechRef.current = true;
+            silenceStart = nowMs;
+          }
+          const elapsed = nowMs - startedAt;
+          if (heardSpeechRef.current && nowMs - silenceStart >= 1250 && elapsed >= 700) {
+            if (recorder.state === 'recording') recorder.stop();
+          } else if (!heardSpeechRef.current && elapsed >= 6500) {
+            if (recorder.state === 'recording') recorder.stop();
+          } else if (elapsed >= 15000) {
+            if (recorder.state === 'recording') recorder.stop();
+          }
+        }, 70);
+      }
+
+      recorder.start(250);
+      setListening(true);
+      setVoiceError(null);
+      setInterimTranscript('Speak now — auto-sends when you pause...');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setListening(false);
+      setVoiceError(
+        /denied|notallowed/i.test(msg)
+          ? 'Microphone permission blocked — allow mic access in your browser address bar.'
+          : 'Could not open microphone. Check your audio input device.'
+      );
+      playVoiceCue('error');
+    }
+  }
+
+  function startBrowserRecognition(sessionToken: number) {
     const SpeechRec =
       (window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown })
         .SpeechRecognition ||
       (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition;
 
     if (!SpeechRec) {
-      if (playTone) playVoiceTone('start');
-      setInput('Order something spicy under 300 arriving in 30 minutes');
+      void startWhisperRecording(sessionToken);
       return;
     }
 
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-      setIsSpeakingVoice(false);
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const rec = new (SpeechRec as any)();
+      recognitionRef.current = rec;
+      pendingTranscriptRef.current = '';
+      handledRecognitionResultRef.current = false;
+      rec.lang = latestHinglishRef.current ? 'hi-IN' : 'en-IN';
+      rec.continuous = false;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      setListening(true);
+      setVoiceError(null);
+      setInterimTranscript('');
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      rec.onresult = (ev: any) => {
+        if (recognitionRef.current !== rec || sessionToken !== voiceSessionTokenRef.current) return;
+        let finalTxt = '';
+        let interimTxt = '';
+        for (let i = 0; i < ev.results.length; i++) {
+          const res = ev.results[i];
+          const t = String(res[0]?.transcript || '');
+          if (res.isFinal) finalTxt += ` ${t}`;
+          else interimTxt += ` ${t}`;
+        }
+        const combined = (finalTxt || interimTxt).trim();
+        pendingTranscriptRef.current = combined;
+        setInterimTranscript(combined);
+
+        if (finalTxt.trim() && !handledRecognitionResultRef.current) {
+          handledRecognitionResultRef.current = true;
+          recognitionRef.current = null;
+          setListening(false);
+          setInterimTranscript('');
+          try {
+            rec.stop();
+          } catch {}
+          submitVoiceTranscript(finalTxt.trim());
+        }
+      };
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      rec.onerror = (ev: any) => {
+        if (recognitionRef.current !== rec || sessionToken !== voiceSessionTokenRef.current) return;
+        const errCode = String(ev?.error || '');
+        if (errCode === 'aborted') {
+          setListening(false);
+          return;
+        }
+        recognitionRef.current = null;
+        setListening(false);
+
+        if (errCode === 'no-speech') {
+          if (voiceSessionRef.current && noSpeechRetriesRef.current < 1) {
+            noSpeechRetriesRef.current += 1;
+            setInterimTranscript('Still listening — speak your order...');
+            resumeListenTimerRef.current = setTimeout(() => {
+              if (voiceSessionRef.current && sessionToken === voiceSessionTokenRef.current) {
+                startBrowserRecognition(sessionToken);
+              }
+            }, 250);
+            return;
+          }
+          setVoiceError('Didn’t hear anything — tap Speak Now when ready.');
+          setInterimTranscript('');
+          return;
+        }
+
+        if ((errCode === 'network' || errCode === 'service-not-allowed') && micModeRef.current === 'auto') {
+          setVoiceError('Browser live mic offline — switching to HD Whisper recorder...');
+          void startWhisperRecording(sessionToken);
+          return;
+        }
+
+        if (errCode === 'not-allowed') {
+          setVoiceError('Microphone permission blocked — allow mic access in browser settings.');
+        } else if (errCode === 'audio-capture') {
+          setVoiceError('No microphone detected — connect or unmute your mic.');
+        } else {
+          setVoiceError(`Voice error (${errCode || 'unknown'}) — tap Speak Now or try HD Whisper.`);
+        }
+        playVoiceCue('error');
+      };
+
+      rec.onend = () => {
+        if (recognitionRef.current !== rec) return;
+        recognitionRef.current = null;
+        setListening(false);
+        const buffered = pendingTranscriptRef.current.trim();
+        pendingTranscriptRef.current = '';
+        setInterimTranscript('');
+        // Flush short utterances (like "yes" / "no") if Chrome stopped right before emitting isFinal
+        if (
+          buffered &&
+          !handledRecognitionResultRef.current &&
+          sessionToken === voiceSessionTokenRef.current
+        ) {
+          handledRecognitionResultRef.current = true;
+          submitVoiceTranscript(buffered);
+        }
+      };
+
+      rec.start();
+    } catch {
+      setListening(false);
+      if (micModeRef.current === 'auto') {
+        void startWhisperRecording(sessionToken);
+      } else {
+        setVoiceError('Could not start speech recognition — try HD Whisper mode.');
+      }
     }
+  }
+
+  function startVoiceRecognition(playTone = true) {
+    if (typeof window === 'undefined') return;
+    if (!latestUserRef.current) {
+      onRequireAuth();
+      return;
+    }
+
+    const sessionToken = ++voiceSessionTokenRef.current;
+    cleanupMicOnly();
+    cancelTts();
 
     setVoiceSessionActive(true);
     voiceSessionRef.current = true;
-    setVoiceSpeak(true);
-    voiceSpeakRef.current = true;
-    if (playTone) playVoiceTone('start');
+    if (!voiceSpeakRef.current) {
+      autoEnabledSpeakRef.current = true;
+      setVoiceSpeak(true);
+      voiceSpeakRef.current = true;
+    }
+    setVoiceError(null);
+    if (playTone) {
+      noSpeechRetriesRef.current = 0;
+      playVoiceCue('start');
+    }
 
-    try {
-      recognitionRef.current?.stop?.();
-    } catch {}
+    const hasBrowserRec = Boolean(
+      (window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown })
+        .SpeechRecognition ||
+        (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition
+    );
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const rec = new (SpeechRec as any)();
-    recognitionRef.current = rec;
-    rec.lang = hinglishMode ? 'hi-IN' : 'en-IN';
-    rec.interimResults = true;
-    rec.maxAlternatives = 1;
-    setListening(true);
-    setInterimTranscript('');
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    rec.onresult = (ev: any) => {
-      let interim = '';
-      let finalTxt = '';
-      for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        const res = ev.results[i];
-        if (res.isFinal) finalTxt += res[0].transcript;
-        else interim += res[0].transcript;
-      }
-      if (interim) setInterimTranscript(interim);
-      if (finalTxt.trim()) {
-        setListening(false);
-        setInterimTranscript('');
-        playVoiceTone('heard');
-        setInput(finalTxt.trim());
-        handleSend(finalTxt.trim());
-      }
-    };
-    rec.onerror = () => {
-      setListening(false);
-      setInterimTranscript('');
-    };
-    rec.onend = () => {
-      setListening(false);
-    };
-    rec.start();
+    if (micModeRef.current === 'whisper' || !hasBrowserRec) {
+      void startWhisperRecording(sessionToken);
+    } else {
+      startBrowserRecognition(sessionToken);
+    }
   }
+
+  startVoiceRef.current = startVoiceRecognition;
 
   function handleVoiceInput() {
     if (listening) {
-      try {
-        recognitionRef.current?.stop?.();
-      } catch {}
-      setListening(false);
+      // If recording with Whisper and user already spoke, finalize & transcribe immediately
+      const mr = mediaRecorderRef.current;
+      if (mr && mr.state === 'recording') {
+        heardSpeechRef.current = true;
+        recordingDiscardRef.current = false;
+        try {
+          mr.stop();
+        } catch {}
+        return;
+      }
+      // If Chrome Web Speech already has buffered words, send them; else stop mic cleanly
+      const buffered = pendingTranscriptRef.current.trim();
+      const rec = recognitionRef.current;
+      if (rec) {
+        try {
+          rec.stop();
+        } catch {}
+      }
+      if (!buffered) {
+        cleanupMicOnly();
+      }
       return;
     }
+    if (transcribingVoice) return;
     startVoiceRecognition(true);
   }
 
@@ -1044,7 +1515,14 @@ export function ChatWorkspace({
             {/* Voice TTS Toggle */}
             <button
               type="button"
-              onClick={() => setVoiceSpeak((v) => !v)}
+              onClick={() =>
+                setVoiceSpeak((v) => {
+                  const next = !v;
+                  autoEnabledSpeakRef.current = false;
+                  if (!next) cancelTts();
+                  return next;
+                })
+              }
               className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition cursor-pointer inline-flex items-center gap-1 whitespace-nowrap ${
                 voiceSpeak
                   ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
@@ -1070,7 +1548,12 @@ export function ChatWorkspace({
             {messages.length > 0 && (
               <button
                 type="button"
-                onClick={() => setMessages([])}
+                onClick={() => {
+                  setMessages([]);
+                  spokenIdsRef.current.clear();
+                  syncedToolKeysRef.current.clear();
+                  stopVoiceSession(false);
+                }}
                 className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold text-slate-500 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
               >
                 New Chat
@@ -1366,21 +1849,23 @@ export function ChatWorkspace({
         className="p-3 sm:p-4 border-t border-slate-100 bg-white/95 space-y-2.5"
       >
         <AnimatePresence>
-          {(listening || voiceSessionActive || isSpeakingVoice) && (
+          {(listening || transcribingVoice || voiceSessionActive || isSpeakingVoice || voiceError) && (
             <motion.div
               initial={{ opacity: 0, height: 0, y: 8 }}
               animate={{ opacity: 1, height: 'auto', y: 0 }}
               exit={{ opacity: 0, height: 0, y: 8 }}
               transition={{ type: 'spring', stiffness: 360, damping: 28 }}
               className={`rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 border shadow-md ${
-                listening
-                  ? 'bg-gradient-to-r from-[#FF5A1F] via-[#FF6E24] to-rose-600 text-white border-orange-400'
-                  : isSpeakingVoice
-                    ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white border-indigo-400'
-                    : 'bg-slate-900 text-white border-slate-700'
+                voiceError && !listening
+                  ? 'bg-gradient-to-r from-rose-700 to-rose-600 text-white border-rose-400'
+                  : listening
+                    ? 'bg-gradient-to-r from-[#FF5A1F] via-[#FF6E24] to-rose-600 text-white border-orange-400'
+                    : isSpeakingVoice
+                      ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white border-indigo-400'
+                      : 'bg-slate-900 text-white border-slate-700'
               }`}
             >
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-3 min-w-0 flex-1">
                 <div className="w-10 h-10 rounded-2xl bg-white/20 flex items-center justify-center shrink-0 relative">
                   {listening && (
                     <span className="absolute inset-0 rounded-2xl bg-white/30 animate-ping" />
@@ -1391,31 +1876,82 @@ export function ChatWorkspace({
                     <Volume2 className="w-5 h-5 text-white relative z-10" />
                   )}
                 </div>
-                <div className="min-w-0">
-                  <div className="text-xs sm:text-sm font-extrabold flex items-center gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs sm:text-sm font-extrabold flex items-center gap-2 flex-wrap">
                     <span>
                       {listening
                         ? 'Listening — Speak Your Order...'
-                        : isSpeakingVoice
-                          ? 'Genie Speaking (Hands-Free)...'
-                          : isStreaming
-                            ? 'Genie Processing Order...'
-                            : 'Voice Mode Active (Until Order Placed)'}
+                        : transcribingVoice
+                          ? 'Understanding Your Voice...'
+                          : isSpeakingVoice
+                            ? 'Genie Speaking (Hands-Free)...'
+                            : isStreaming
+                              ? 'Genie Processing Order...'
+                              : voiceError
+                                ? 'Voice Mic Paused'
+                                : 'Voice Mode Active (Until Order Placed)'}
                     </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = micMode === 'auto' ? 'whisper' : micMode === 'whisper' ? 'browser' : 'auto';
+                        setMicMode(next);
+                        micModeRef.current = next;
+                        if (listening || voiceSessionActive) {
+                          startVoiceRecognition(false);
+                        }
+                      }}
+                      className="px-2 py-0.5 rounded-full bg-white/20 hover:bg-white/30 text-[10px] font-bold tracking-wide cursor-pointer"
+                      title="Switch microphone engine (Auto, HD Whisper, or Live Browser Mic)"
+                    >
+                      {micMode === 'whisper'
+                        ? 'HD Whisper'
+                        : micMode === 'browser'
+                          ? 'Live Mic'
+                          : 'Auto Mic'}
+                    </button>
                   </div>
-                  <div className="text-[11px] text-white/85 truncate">
-                    {interimTranscript
-                      ? `"${interimTranscript}"`
-                      : listening
-                        ? 'Say a dish, edit ("make it two"), or "yes" to confirm'
-                        : 'Genie will listen again after finishing this response'}
+                  <div className="text-[11px] text-white/90 truncate mt-0.5">
+                    {voiceError
+                      ? voiceError
+                      : interimTranscript
+                        ? `"${interimTranscript}"`
+                        : listening
+                          ? 'Say a dish, edit ("make it two"), or "yes" to confirm'
+                          : 'Genie will keep listening hands-free until order is placed'}
                   </div>
+                  {listening && micLevel > 0 && (
+                    <div className="mt-1.5 h-1 w-36 rounded-full bg-white/25 overflow-hidden">
+                      <div
+                        className="h-full bg-white rounded-full transition-all duration-75"
+                        style={{ width: `${Math.round(Math.max(12, micLevel * 100))}%` }}
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <div className="flex items-center gap-2.5 shrink-0">
-                <VoiceWaveformSvg active={listening || isSpeakingVoice} size="lg" colorClass="bg-white" />
-                {!listening && !isSpeakingVoice && !isStreaming && (
+              <div className="flex items-center gap-2 shrink-0">
+                <VoiceWaveformSvg active={listening || isSpeakingVoice || transcribingVoice} size="lg" colorClass="bg-white" />
+                {listening && mediaRecorderRef.current?.state === 'recording' && (
+                  <button
+                    type="button"
+                    onClick={handleVoiceInput}
+                    className="px-3 py-1.5 rounded-xl bg-white text-slate-900 text-xs font-bold hover:bg-slate-100 cursor-pointer"
+                  >
+                    Done
+                  </button>
+                )}
+                {isSpeakingVoice && !listening && !transcribingVoice && (
+                  <button
+                    type="button"
+                    onClick={() => startVoiceRecognition(true)}
+                    className="px-3 py-1.5 rounded-xl bg-white text-slate-900 text-xs font-bold hover:bg-slate-100 cursor-pointer"
+                  >
+                    Interrupt &amp; Speak
+                  </button>
+                )}
+                {!listening && !transcribingVoice && !isSpeakingVoice && !isStreaming && (
                   <button
                     type="button"
                     onClick={() => startVoiceRecognition(true)}
@@ -1426,7 +1962,7 @@ export function ChatWorkspace({
                 )}
                 <button
                   type="button"
-                  onClick={stopVoiceSession}
+                  onClick={() => stopVoiceSession(true)}
                   className="px-3 py-1.5 rounded-xl bg-black/25 hover:bg-black/40 text-white text-xs font-bold cursor-pointer border border-white/20"
                 >
                   End Voice
@@ -1446,13 +1982,21 @@ export function ChatWorkspace({
             className={`px-3.5 py-2.5 rounded-xl transition cursor-pointer flex items-center gap-2 font-bold text-xs shrink-0 ${
               listening
                 ? 'bg-gradient-to-r from-rose-600 to-[#FF5A1F] text-white shadow-lg shadow-rose-500/30 scale-105'
-                : voiceSessionActive
-                  ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/25'
-                  : 'bg-white text-slate-700 border border-slate-200 hover:border-[#FF5A1F] hover:text-[#FF5A1F] shadow-2xs'
+                : transcribingVoice
+                  ? 'bg-amber-500 text-white shadow-md'
+                  : voiceSessionActive
+                    ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/25'
+                    : 'bg-white text-slate-700 border border-slate-200 hover:border-[#FF5A1F] hover:text-[#FF5A1F] shadow-2xs'
             }`}
           >
             {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-            <span>{listening ? 'Listening...' : 'Voice Order'}</span>
+            <span>
+              {listening
+                ? 'Listening...'
+                : transcribingVoice
+                  ? 'Transcribing...'
+                  : 'Voice Order'}
+            </span>
             {listening && <VoiceWaveformSvg active={true} size="sm" />}
           </motion.button>
 

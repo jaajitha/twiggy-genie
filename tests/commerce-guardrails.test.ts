@@ -33,6 +33,12 @@ import {
   viewCart,
 } from '../src/lib/commerce';
 import { sanitizeCatalogText } from '../src/lib/guardrails';
+import {
+  formatTextForSpeech,
+  isVoiceStopCommand,
+  normalizeVoiceOrderTranscript,
+  splitSpeechChunks,
+} from '../src/lib/voice-assistant';
 
 const testDbFile = path.join(os.tmpdir(), `twiggy-test-${Date.now()}.db`);
 
@@ -439,4 +445,28 @@ test('signed eval bearer token self-hydrates across cold serverless DB container
   assert.equal(hydrated?.id, user.id);
   assert.equal(hydrated?.diet, 'nonveg');
   assert.deepEqual(hydrated?.allergens, ['egg']);
+});
+
+test('voice assistant helpers format natural speech, split long Chrome replies, and normalize STT quirks', () => {
+  const spoken = formatTextForSpeech(
+    'Prepared **1× Masala Dosa (Combo)** from **Chaat Hub 1** (**₹343**, arrives in ~24 mins). `conf_abc123` ✔️'
+  );
+  assert.match(spoken, /1 Masala Dosa \(Combo\)/);
+  assert.match(spoken, /343 rupees/);
+  assert.match(spoken, /about 24 minutes/);
+  assert.doesNotMatch(spoken, /conf_abc123|₹|\*\*/);
+
+  const longText =
+    'I found spicy South Indian food at Chaat Hub 1 for 286 rupees arriving in about 24 minutes. I also found Mysore Masala Dosa at Sweet Corner 85 for 272 rupees arriving in about 23 minutes. Would you like me to place your order now?';
+  const chunks = splitSpeechChunks(longText, 120);
+  assert.ok(chunks.length >= 2);
+  for (const ch of chunks) {
+    assert.ok(ch.length <= 120);
+  }
+
+  assert.equal(normalizeVoiceOrderTranscript('masala dosa from chart hub under rs 300'), 'masala dosa from Chaat Hub under ₹300');
+  assert.equal(normalizeVoiceOrderTranscript(' ... '), '');
+  assert.equal(normalizeVoiceOrderTranscript('[BLANK_AUDIO]'), '');
+  assert.equal(isVoiceStopCommand('stop listening'), true);
+  assert.equal(isVoiceStopCommand('order masala dosa'), false);
 });
